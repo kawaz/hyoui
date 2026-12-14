@@ -16,8 +16,8 @@
    環境依存の限界: fallback 先が narrow グリフを持つ前提に立っている。実測で
    Menlo は対象記号をすべて 1.00 セル幅で描くが、Linux ブラウザの既定 fallback に
    なりがちな DejaVu Sans Mono は 2.25 セル幅で、この対策は効かない。tailnet 内で
-   macOS / iOS から閲覧する主用途に合わせた割り切り。クロスプラットフォーム対応は
-   docs/issue/2026-07-29-request-web-narrow-symbol-fallback-font.md を参照。
+   macOS / iOS から閲覧する主用途に合わせた割り切り。クロスプラットフォーム対応
+   (narrow な記号グリフだけの subset webfont を同梱する等) は未着手。
 
    PUA (U+E000-F8FF ほか) は除外していない。Nerd Font のアイコングリフは HackGen
    側で半角 advance (540) で描かれており重ならないうえ、fallback フォントは
@@ -100,25 +100,26 @@
     U+1F10B-1F10F, U+1F12F, U+1F16C-1F16F, U+1F18E, U+1F191-10FFFF;
 }
 
+/* デザイントークン。色は light / dark の組を light-dark() で 1 か所に持つ。 */
 :root {
   color-scheme: light dark;
-  --fg: #222;
-  --bg: #fafafa;
-  --muted: #666;
-  --border: #ddd;
-  --accent: #0057b7;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --fg: #e0e0e0;
-    --bg: #181818;
-    --muted: #999;
-    --border: #333;
-    --accent: #6db4ff;
-  }
+  --bg: light-dark(oklch(98.6% 0.003 255), oklch(17.5% 0.008 255));
+  --surface: light-dark(oklch(95.8% 0.005 255), oklch(22% 0.011 255));
+  --fg: light-dark(oklch(26% 0.016 255), oklch(91% 0.008 255));
+  --muted: light-dark(oklch(50% 0.014 255), oklch(67% 0.012 255));
+  --border: light-dark(oklch(88.5% 0.007 255), oklch(31% 0.012 255));
+  --rule: light-dark(oklch(93.2% 0.005 255), oklch(24.5% 0.01 255));
+  --accent: light-dark(oklch(48% 0.15 255), oklch(76% 0.115 245));
+  --ok: light-dark(oklch(55% 0.14 150), oklch(74% 0.15 150));
+  --warn: light-dark(oklch(63% 0.14 70), oklch(80% 0.13 80));
+  --bad: light-dark(oklch(55% 0.19 27), oklch(70% 0.17 25));
+  --match-cell: light-dark(oklch(97.8% 0.028 95), oklch(25.5% 0.035 92));
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "HackGen Console NF", Menlo, "DejaVu Sans Mono", Consolas, monospace;
+  --radius: 6px;
 }
 body {
-  font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-ui);
   color: var(--fg);
   background: var(--bg);
   margin: 0;
@@ -167,95 +168,395 @@ button {
   cursor: pointer;
 }
 button:hover { border-color: var(--accent); }
-table {
-  border-collapse: collapse;
-  width: 100%;
+a { color: var(--accent); }
+
+/* index page (session 一覧)
+   画面の高さに固定し、スクロールするのは表を包む .list-scroll だけにする。
+   見出しの sticky (縦) と session 列の sticky (横) の基準を同じ 1 つの
+   スクロール領域にそろえるため。世代不一致の帯 (body の先頭に入る) と見出し・
+   クエリ欄はスクロール領域の外に残るので、帯の高さを知らなくても重ならない。 */
+.index-page {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: 100dvh;
+  overflow: hidden;
+}
+.index-page header h1 {
+  margin: 0 0 0.75rem;
+  font-size: 1.05rem;
+  font-weight: 650;
+}
+.list {
+  container: list / inline-size;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.list-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* クエリ欄と操作ボタンの並び。狭い幅では件数と取得時刻を 2 行目に落とす。
+   ページ再読み込み (↻) は行の右端に離して置き、一覧の再取得と並べない。 */
+.list-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "query refresh reload"
+    "status status status";
+  gap: 0.4rem 0.5rem;
+  align-items: center;
+  margin-bottom: 0.75rem;
+}
+@container list (width >= 45rem) {
+  .list-toolbar {
+    grid-template-columns: minmax(12rem, 24rem) auto minmax(0, 1fr) auto;
+    grid-template-areas: "query refresh status reload";
+    gap: 0.5rem 0.6rem;
+  }
+}
+.list-query {
+  grid-area: query;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 2.1rem;
+  padding: 0 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
   font-size: 0.9rem;
 }
-th, td {
-  border-bottom: 1px solid var(--border);
-  padding: 0.35rem 0.5rem;
-  text-align: left;
-  vertical-align: top;
+.list-query::placeholder { color: var(--muted); }
+.list-toolbar :is(.list-query, button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
-th {
-  font-weight: 600;
+.list-toolbar button {
+  box-sizing: border-box;
+  height: 2.1rem;
+  padding: 0 0.8rem;
+  border-radius: var(--radius);
+  white-space: nowrap;
+  font-size: 0.85rem;
+}
+.list-refresh {
+  grid-area: refresh;
+  background: var(--surface);
+}
+.list-refresh:disabled { color: var(--muted); cursor: progress; }
+.list-toolbar .list-reload {
+  grid-area: reload;
+  justify-self: end;
+  width: 2.1rem;
+  padding: 0;
+  border-color: transparent;
+  color: var(--muted);
+  font-size: 1.05rem;
+  line-height: 1;
+}
+.list-toolbar .list-reload:hover { color: var(--fg); border-color: var(--border); }
+.list-status {
+  grid-area: status;
+  display: flex;
+  gap: 0.9rem;
+  min-width: 0;
+  margin: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  white-space: nowrap;
   color: var(--muted);
   font-size: 0.8rem;
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
 }
-/* ソート可能ヘッダ。矢印は常に領域を確保し、クリックでの列幅の揺れを防ぐ。 */
-th[data-sort] {
-  cursor: pointer;
-  user-select: none;
+.list-status::-webkit-scrollbar { display: none; }
+.list-count { color: var(--fg); font-weight: 600; }
+.list-count:empty { display: none; }
+.list-fetched.is-error { color: var(--bad); }
+
+/* 一覧の表。セルは折り返さず、列幅に収まらない分はセルの中で横スクロールする
+   (スクロールバーは出さない)。列幅は見出し行が決める (table-layout: fixed)。
+   argv / cwd は残りの幅を等分し、他の列は固定幅。全列の最小幅の合計
+   (固定列 35rem + argv / cwd 各 9rem) より画面が狭い時は .list-scroll ごと
+   横スクロールする。 */
+.sessions {
+  width: 100%;
+  min-width: 53rem;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+.sessions th,
+.sessions td {
+  padding: 0;
+  border-bottom: 1px solid var(--rule);
+  text-align: left;
+  vertical-align: middle;
   white-space: nowrap;
 }
-th[data-sort]:hover { color: var(--fg); }
-th[data-sort]::after {
-  content: "↕";
-  margin-left: 0.35em;
-  opacity: 0.3;
+.sessions .cell {
+  padding: 0.42rem 0.6rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  white-space: nowrap;
 }
-th[data-sort].sorted { color: var(--accent); }
-th[data-sort][data-dir="asc"]::after { content: "▲"; opacity: 1; }
-th[data-sort][data-dir="desc"]::after { content: "▼"; opacity: 1; }
-tr.row-stale td { color: var(--muted); }
-td.argv code, td.cwd {
-  font-family: "HackGen Console NF", Menlo, "DejaVu Sans Mono", Consolas, monospace;
-  font-size: 0.82rem;
+.sessions .cell::-webkit-scrollbar { display: none; }
+.sessions thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg);
+  border-bottom-color: var(--border);
 }
-td.cwd { color: var(--muted); }
-a { color: var(--accent); }
-.empty {
-  padding: 2rem;
-  text-align: center;
+/* 表を横にスクロールしても、どの行かが分かるよう session 列を左端に残す。 */
+.sessions .c-session_id {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg);
+  box-shadow: inset -1px 0 var(--rule);
+}
+.sessions thead th.c-session_id { z-index: 3; }
+.sessions th button {
+  display: block;
+  box-sizing: border-box;
+  min-width: 100%;
+  padding: 0.45rem 0.6rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-align: inherit;
+  white-space: nowrap;
+}
+.sessions th .cell { padding: 0; }
+.sessions th button:hover { color: var(--fg); }
+.sessions th button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sessions th[aria-sort="ascending"] button,
+.sessions th[aria-sort="descending"] button { color: var(--accent); }
+.sessions th[aria-sort="ascending"] button::after { content: " ↑"; }
+.sessions th[aria-sort="descending"] button::after { content: " ↓"; }
+
+.sessions .c-session_id { width: 5.75rem; }
+.sessions .c-status { width: 7.25rem; }
+.sessions .c-uptime { width: 4.75rem; }
+.sessions .c-clients { width: 4.5rem; }
+.sessions .c-suspend { width: 7rem; }
+.sessions .c-version { width: 5.75rem; }
+.sessions :is(.c-uptime, .c-clients) { text-align: right; }
+.sessions :is(td.c-session_id, td.c-argv, td.c-cwd, td.c-version) {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}
+.sessions td:is(.c-cwd, .c-uptime, .c-clients, .c-suspend, .c-version) { color: var(--muted); }
+.sessions td.is-reason { color: var(--muted); }
+.sessions td.is-empty .cell::before { content: "–" / ""; font-family: var(--font-ui); opacity: 0.55; }
+
+/* 行の背景は不透明に混ぜる (左端に残る session 列の下を他の列が流れるため)。 */
+.sessions tbody tr:hover td { background-color: color-mix(in oklch, var(--accent) 6%, var(--bg)); }
+
+/* クエリに一致した箇所。セル全体の地の色で「このセルに一致がある」ことを示し
+   (一致が横に隠れた位置にあっても分かる)、一致した文字そのものは
+   CSS Custom Highlight API の範囲 (index.js が登録する) で塗る。 */
+.sessions tbody td.has-match { background-color: var(--match-cell); }
+.sessions tbody tr:hover td.has-match {
+  background-color: color-mix(in oklch, var(--accent) 6%, var(--match-cell));
+}
+/* ::highlight() の中では light-dark() を使わない (WebKit で塗られなかった)。 */
+::highlight(hyoui-match) {
+  background-color: oklch(82% 0.17 85);
+  color: oklch(22% 0.03 95);
+}
+@media (prefers-color-scheme: dark) {
+  ::highlight(hyoui-match) {
+    background-color: oklch(50% 0.11 88);
+    color: oklch(98% 0.01 95);
+  }
+}
+.sessions tbody tr:is([data-status="stale"], [data-status="error"], [data-status="no-response"]) td {
   color: var(--muted);
 }
+.sessions td.c-session_id a { text-decoration: none; }
+.sessions td.c-session_id a:hover { text-decoration: underline; }
+.sessions td.c-session_id a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-/* session page */
-.session-page main { display: flex; flex-direction: column; gap: 0.5rem; }
+/* 状態ラベル。動いている状態は塗り点、応答の無い状態は中抜きの点。 */
+.status-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  --dot: var(--muted);
+}
+.status-label::before {
+  content: "";
+  flex: none;
+  box-sizing: border-box;
+  width: 0.6em;
+  height: 0.6em;
+  border-radius: 50%;
+  background: var(--dot);
+}
+.status-label[data-status="live"] { --dot: var(--ok); }
+.status-label[data-status="stopped"] { --dot: var(--warn); }
+.status-label[data-status="error"] { --dot: var(--bad); }
+.status-label[data-status="no-response"] { --dot: var(--bad); }
+.status-label:not([data-status="live"], [data-status="stopped"], [data-status="error"])::before {
+  border: 1.5px solid var(--dot);
+  background: transparent;
+}
+.sessions tbody tr[data-status="stopped"] .status-label { color: var(--warn); }
+
+/* はみ出したセルの端をぼかし、続きがある向きを示す。スクロール位置から決まる
+   (= スクロールできないセルではぼかさない)。 */
+@property --fade-start { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --fade-end { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes cell-fade {
+  from { --fade-start: 0px; --fade-end: 1.25rem; }
+  12% { --fade-start: 1.25rem; }
+  88% { --fade-end: 1.25rem; }
+  to { --fade-start: 1.25rem; --fade-end: 0px; }
+}
+@supports (animation-timeline: scroll()) {
+  .sessions .cell {
+    mask-image: linear-gradient(to right,
+      transparent, #000 var(--fade-start),
+      #000 calc(100% - var(--fade-end)), transparent);
+    animation: cell-fade linear both;
+    animation-timeline: scroll(self inline);
+  }
+}
+
+.list-empty {
+  margin: 0;
+  padding: 2.5rem 1rem;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.7;
+}
+.list-empty code { font-family: var(--font-mono); color: var(--fg); }
+body[data-list-state="none"] .sessions { display: none; }
+
+/* session page
+   画面の高さに固定し、ヘッダの下を端末の枠 (#term) が埋める。枠の内容 box が
+   grid を収める先で、grid は等倍か縮小して中央に置く (session.js の layoutTerminal)。 */
+.session-page {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: 100dvh;
+  overflow: hidden;
+}
+.session-page main {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.session-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+  margin-bottom: 0.6rem;
+}
+.session-header h1 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 650;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.session-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.session-size,
+.session-ws {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.session-toolbar button {
+  box-sizing: border-box;
+  height: 2.1rem;
+  padding: 0 0.8rem;
+  border-radius: var(--radius);
+  white-space: nowrap;
+  font-size: 0.85rem;
+}
+.session-toolbar :is(button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.session-redraw { background: var(--surface); }
+.session-toolbar .session-reload {
+  width: 2.1rem;
+  padding: 0;
+  border-color: transparent;
+  color: var(--muted);
+  font-size: 1.05rem;
+}
 
 /* embed=1 view (= ccmsg webui Terminal タブ等の iframe 埋め込み)。
-   header / debug panel / #sendStatus を隠し、terminal + banner + input のみを
-   viewport にフィットさせる。iframe 側で幅 / 高さが決まるので 100% 系で埋める。
-   frame-ancestors 制限は付けない (= tailnet 前提、DR-0027 §serve)。 */
+   header / debug panel を隠し、terminal + banner + input のみを viewport に
+   フィットさせる。frame-ancestors 制限は付けない (= tailnet 前提、DR-0027 §serve)。 */
 body.embed { padding: 0; }
 body.embed > header,
 body.embed #debugPanel { display: none; }
 body.embed main {
-  height: 100vh;
   padding: 0.4rem;
   box-sizing: border-box;
   gap: 0.4rem;
 }
-body.embed #term {
+/* 端末の枠。grid の外側は余白の見た目 (斜線) にして、端末の領域 (--term-bg) と
+   見分けられるようにする (DR-0039 決定 6)。
+   touch: 縦はブラウザに pan させない (縦スワイプは session.js がスクロールにする。
+   ページの scroll / bounce を起こさない)。横の pan と pinch-zoom は残す。 */
+#term {
+  --term-bg: #111;
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
-  width: auto;
-}
-body.embed #term .xterm,
-body.embed #term .xterm-viewport,
-body.embed #term .xterm-screen {
-  width: 100% !important;
-  height: 100% !important;
-}
-/* 旧 #inputForm ルールはフローティング化に伴い廃止。#inputFab / .input-panel は
-   fixed 位置なので main flow に居ない (= embed でも共通に使える)。 */
-#term {
-  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
   border: 1px solid var(--border);
   padding: 4px;
-  background: #111;
   border-radius: 3px;
-  /* fit-addon が viewport 幅から cols/rows を計算するため、コンテナは横幅を
-     広く取る (= fit-content にすると xterm.js の初期サイズに引きずられて縮む)。
-     高さは xterm.js が rows*cell-height に自動追従する。 */
-  width: 100%;
   box-sizing: border-box;
-  overflow-x: auto;
-  overflow-y: hidden;
+  background: repeating-linear-gradient(135deg, var(--surface) 0 6px, var(--rule) 6px 12px);
+  touch-action: pan-x pinch-zoom;
+  overscroll-behavior: contain;
 }
+/* grid の実寸のまま置き、縮める時は transform で中央を基準に縮める。
+   右の padding はスクロールバーの幅 (session.js が設定する)。 */
+#term .xterm {
+  flex: none;
+  transform-origin: center center;
+  background: var(--term-bg);
+}
+/* 行の中身を hit test から外す。xterm.js 5.3 の DOM renderer は描画のたびに行の中の
+   span を作り直すので、指を置いた span が DOM から外れると以降の touchmove が届かない。
+   target を作り直されない .xterm-screen に固定する。マウスの report・選択・リンクは
+   画面要素からの座標で決まるので影響しない。 */
+#term .xterm-rows { pointer-events: none; }
 #inputForm {
   display: flex;
   gap: 0.4rem;
@@ -293,8 +594,10 @@ body.embed #term .xterm-screen {
   font-size: 0.9rem;
 }
 .protocol-banner button {
+  flex: none;
   margin-left: auto;
   border-color: #c92a2a;
+  white-space: nowrap;
 }
 .stopped-banner {
   display: flex;
@@ -320,32 +623,17 @@ body.embed #term .xterm-screen {
   margin-left: auto;
   border-color: #b8860b;
 }
-.badge {
-  display: inline-block;
-  padding: 0.05rem 0.4rem;
+/* 旧 daemon で PTY の寸法が分からない非 leader への案内。 */
+.notice-banner {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--warn);
   border-radius: 3px;
-  font-size: 0.78rem;
-  border: 1px solid var(--border);
+  color: var(--fg);
+  font-size: 0.9rem;
+  line-height: 1.6;
 }
-.badge-stopped {
-  color: #b8860b;
-  border-color: #b8860b;
-  background: rgba(184, 134, 11, 0.12);
-}
-.badge-live {
-  color: #2f9e44;
-  border-color: #2f9e44;
-  background: rgba(47, 158, 68, 0.12);
-}
-.muted { color: var(--muted); }
-td.uptime, td.suspend { white-space: nowrap; font-size: 0.82rem; color: var(--muted); }
-/* argv / cwd は末尾側 (= サブコマンド / プロジェクト名) が情報価値を持つので
-   省略せず折り返す。幅は 40ch で頭打ちにして他カラムを押し出さない。 */
-td.argv, td.cwd {
-  max-width: 40ch;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
+.notice-banner[hidden] { display: none; }
+.notice-banner code { font-family: var(--font-mono); }
 #inputText {
   font-family: "HackGen Console NF", Menlo, "DejaVu Sans Mono", Consolas, monospace;
   font-size: 0.95rem;
@@ -373,7 +661,8 @@ td.argv, td.cwd {
   /* JS が bg query param を受けた時のみ --fab-bg / --fab-border / --fab-hover-bg を
      setProperty する (未指定時は var() の fallback で既定値)。
      border/hover は bg の派生: border=color-mix(oklch, bg 70%, white) で bg より
-     明度を上げた輪郭、hover=color-mix(oklch, bg 85%, white) で bg の少し明るい色 (r56)。 */
+     明度を上げた輪郭、hover=color-mix(oklch, bg 85%, white) で bg の少し明るい色。
+     埋め込み元 (ccmsg の UI) の色に馴染ませるための指定口。 */
   border: 1px solid var(--fab-border, rgba(255, 255, 255, 0.2));
   background: var(--fab-bg, rgba(30, 30, 30, 0.92));
   color: #e0e0e0;

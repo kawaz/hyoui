@@ -8,17 +8,22 @@ on:
   # workflow 自体の修正を Cargo.toml 変更なしで再走させる手動トリガ
   workflow_dispatch:
 
+# 配布物を作るのは公開リポ (kawaz/hyoui) だけ。入口の 2 job (ci / check-version) を
+# リポ名で絞ってあり、ほかの job はその 2 つを needs で待つので、別のリポ (fork など)
+# では全 job が skip になる。
 jobs:
   # CI 一式 (lint + test + js + msrv + audit + deny) を release の必須 gate にする。
   # build-release が needs で待つため、CI が green でない commit からは
   # release artifact が一切作られない。
   ci:
+    if: github.repository == 'kawaz/hyoui'
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
       checks: write # audit job (rustsec/audit-check) が check-run 作成に必要
 
   check-version:
+    if: github.repository == 'kawaz/hyoui'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.current }}
@@ -118,6 +123,16 @@ jobs:
             echo "New version detected: v${CURRENT_VERSION}"
           fi
 
+      # release の本文は CHANGELOG.md のその版の節を使う (publish-release)。節が無い版は
+      # ここで落として、build に runner 時間を使わない。
+      - uses: extractions/setup-just@v3
+        if: steps.version.outputs.changed == 'true'
+      - name: Require release notes in CHANGELOG.md
+        if: steps.version.outputs.changed == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.current }}
+        run: just changelog "$VERSION"
+
   build-release:
     needs: [check-version, ci]
     if: needs.check-version.outputs.changed == 'true'
@@ -136,6 +151,34 @@ jobs:
           - target: aarch64-apple-darwin
             os: macos-latest
     steps:
+      # macOS の配布物は Developer ID で署名 (hardened runtime 付き) し、notarize
+      # してから Package する。署名の secrets が揃っていない時は、署名なしの
+      # バイナリを配らないように darwin の job をここで失敗させる (= build の前に
+      # 落として runner 時間を使わない)。darwin の job が 1 つでも落ちると
+      # publish-release (needs: build-release) が走らないので、release 自体が
+      # 作られない。linux の job はこの節の step を全部 skip する。
+      - name: Require signing secrets (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=0
+          # 値は出さず、空かどうかだけを名前で報告する
+          for name in APPLE_SIGNING_IDENTITY APPLE_TEAM_ID APPLE_CERTIFICATE_BASE64 \
+                      APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::secret ${name} is not set; refusing to ship an unsigned macOS binary"
+              missing=1
+            fi
+          done
+          [ "$missing" = "0" ]
+
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -156,6 +199,148 @@ jobs:
           else
             cargo build --release --workspace --target "$TARGET"
           fi
+
+      - name: Import signing certificate (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          CERTIFICATE_PATH="$RUNNER_TEMP/build_certificate.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
+
+          echo -n "$APPLE_CERTIFICATE_BASE64" | base64 --decode -o "$CERTIFICATE_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          security import "$CERTIFICATE_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          rm -f "$CERTIFICATE_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" > /dev/null
+
+      # Design rationale: entitlement は付けない (hardened runtime の保護を緩める
+      # com.apple.security.get-task-allow / cs.allow-dyld-environment-variables /
+      # cs.disable-library-validation 等を足さない)。hyoui の機能 (PTY の確保、
+      # 子プロセスの spawn、daemon の自己 exec による upgrade = DR-0028、web
+      # gateway) は entitlement 無しの hardened runtime で動くことを手元で確かめて
+      # いる。entitlement を足すと、同じ uid の他プロセスからの task port 取得や
+      # DYLD_INSERT_LIBRARIES の差し込みに対する守りが外れる。
+      #
+      # identifier は codesign の既定 (= ファイル名の `hyoui`) のままにする。
+      # build ごとに変わる linker の identifier (hyoui-<hash>) を置き換え、
+      # コード署名の requirement で `identifier "hyoui"` と名指しできるようにする。
+      - name: Sign binary (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          codesign --sign "$APPLE_SIGNING_IDENTITY" \
+            --options runtime \
+            --force \
+            --timestamp \
+            "target/${TARGET}/release/hyoui"
+
+      # 署名の結果を検査し、期待どおりでなければ Package の前で落とす。
+      # 見るのは: 署名が strict に valid / hardened runtime フラグ /
+      # Developer ID Application の証明書 / TeamIdentifier / identifier /
+      # entitlement が無いこと / secure timestamp があること。
+      - name: Verify signature (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          BIN="target/${TARGET}/release/hyoui"
+          codesign --verify --strict --verbose=2 "$BIN"
+          INFO=$(codesign -dvv "$BIN" 2>&1)
+          echo "$INFO"
+          fail=0
+          check() {
+            if ! grep -qE "$1" <<<"$INFO"; then
+              echo "::error::signature check failed: $2"
+              fail=1
+            fi
+          }
+          check '^Identifier=hyoui$' 'Identifier is not hyoui'
+          check '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)' 'hardened runtime flag is missing'
+          check '^Authority=Developer ID Application: ' 'not signed with a Developer ID Application certificate'
+          check "^TeamIdentifier=${APPLE_TEAM_ID}\$" 'TeamIdentifier does not match APPLE_TEAM_ID'
+          check '^Timestamp=' 'secure timestamp is missing'
+          if grep -qE '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*adhoc' <<<"$INFO"; then
+            echo "::error::signature check failed: still ad-hoc signed"
+            fail=1
+          fi
+          ENTITLEMENTS=$(codesign -d --entitlements - --xml "$BIN" 2>/dev/null || true)
+          if [ -n "$ENTITLEMENTS" ]; then
+            echo "$ENTITLEMENTS"
+            echo "::error::signature check failed: entitlements are present (this binary ships without any)"
+            fail=1
+          fi
+          [ "$fail" = "0" ]
+
+      # bare binary は ticket を埋め込めない (staple 不可) ので submit まで。
+      # Gatekeeper は配布物を初めて検査する時にオンラインで公証を確認する。
+      #
+      # Design rationale: `notarytool submit --wait` の exit code だけに頼らず、
+      # `--output-format json` の status が Accepted で
+      # あることを確かめる。Invalid の時は notarytool log を出して落とす
+      # (= 原因が job の log で読める)。
+      - name: Notarize binary (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          xcrun notarytool store-credentials "notary-profile" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --keychain "$KEYCHAIN_PATH"
+
+          ZIP="$RUNNER_TEMP/hyoui-notarize.zip"
+          zip -j -q "$ZIP" "target/${TARGET}/release/hyoui"
+
+          RESULT="$RUNNER_TEMP/notarize-result.json"
+          xcrun notarytool submit "$ZIP" \
+            --keychain-profile "notary-profile" \
+            --keychain "$KEYCHAIN_PATH" \
+            --wait \
+            --timeout 10m \
+            --output-format json > "$RESULT" || true
+          cat "$RESULT"
+          rm -f "$ZIP"
+
+          STATUS=$(jq -r '.status // empty' "$RESULT")
+          SUBMISSION_ID=$(jq -r '.id // empty' "$RESULT")
+          if [ "$STATUS" != "Accepted" ]; then
+            if [ -n "$SUBMISSION_ID" ]; then
+              xcrun notarytool log "$SUBMISSION_ID" \
+                --keychain-profile "notary-profile" \
+                --keychain "$KEYCHAIN_PATH" || true
+            fi
+            echo "::error::notarization did not succeed (status: ${STATUS:-unknown})"
+            exit 1
+          fi
+          echo "Notarization accepted: ${SUBMISSION_ID}"
+
+      - name: Clean up keychain (macOS)
+        if: always() && runner.os == 'macOS'
+        run: |
+          if [ -f "$RUNNER_TEMP/app-signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db"
+          fi
+          rm -f "$RUNNER_TEMP/build_certificate.p12"
 
       - name: Package
         env:
@@ -184,6 +369,13 @@ jobs:
       id-token: write       # required for sigstore signing (SLSA provenance)
       attestations: write   # required for actions/attest-build-provenance
     steps:
+      # release の本文にする CHANGELOG.md と、その節を取り出す `just changelog` のために
+      # checkout する。配布物を置く作業ディレクトリの直下と混ざらないよう `src/` に置く。
+      - uses: actions/checkout@v5
+        with:
+          path: src
+      - uses: extractions/setup-just@v3
+
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
@@ -208,12 +400,14 @@ jobs:
           VERSION: ${{ needs.check-version.outputs.version }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
+          just --justfile src/justfile changelog "$VERSION" > "$RUNNER_TEMP/release-notes.md"
           gh release create "v${VERSION}" \
             ./*.tar.gz SHA256SUMS \
             --repo "$REPO" \
             --title "v${VERSION}" \
             --target "$COMMIT_SHA" \
-            --generate-notes
+            --notes-file "$RUNNER_TEMP/release-notes.md"
 
   update-homebrew:
     needs: [check-version, publish-release]

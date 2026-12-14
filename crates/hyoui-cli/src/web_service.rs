@@ -15,8 +15,8 @@ use stable_which::{Candidate, ScoringPolicy, resolve_stable_path};
 
 /// 監督者の OS 登録名の部品 (= label を組み立てる唯一の場所、DR-0038 決定 4)。
 ///
-/// 逆引き DNS は所有を確かめた名前空間だけを使い、既定は `com.github.kawaz.<repo>`
-/// (reference `cli-daemon-subcommands` の「OS 登録の名前」)。その下を CLI の階層と
+/// 逆引き DNS は所有を確かめた名前空間だけを使い、既定は `com.github.kawaz.<repo>`。
+/// その下を CLI の階層と
 /// 同じ `web.supervise` にする。
 macro_rules! label_namespace {
     () => {
@@ -408,8 +408,8 @@ pub enum RegisterError {
 /// 既存の定義が固定した場所と食い違っていれば止まり、そうでなければ [`register`] する。
 ///
 /// 黙って書き換えると、監督者と既存の client の片方が別の dir を見続ける。止める側に
-/// 倒すのは、この食い違いが起きた時に気づく手段が他に無いから (reference
-/// `cli-daemon-subcommands`)。`force` で押し切る。
+/// 倒すのは、この食い違いが起きた時に気づく手段が他に無いから。
+/// `force` で押し切る。
 pub fn register_checked(
     backend: &dyn Backend,
     def: &ServiceDefinition,

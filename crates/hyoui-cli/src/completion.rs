@@ -1690,8 +1690,8 @@ mod tests {
     /// 逆方向検証: completion が出す flag を実装 (`parse_args`) が受理するか。
     ///
     /// 既存テストは「実装/SSOT → completion」の片方向しか見ておらず、completion 側に
-    /// だけ存在する幽霊 flag (= 実装が `unknown option` で弾く) を検出できなかった
-    /// (`self-written-rule-blind-spots` の片面ルール)。本テストがその対極を埋める。
+    /// だけ存在する幽霊 flag (= 実装が `unknown option` で弾く) を検出できなかった。
+    /// 本テストは逆向き (completion → 実装) を検査する。
     #[test]
     fn completion_flags_are_accepted_by_parser() {
         // (subcommand, completion 抽出キー, parse 用の前置引数)。
@@ -2010,7 +2010,7 @@ mod tests {
                 "--newline-convert-lf", // 旧 wait flag (廃止)
                 "--on-parent-suspend",  // DR-0015 で run から廃止
                 "--stdin-eof",          // DR-0042 で run / attach から廃止
-                // CLI-Q1 裁定 (2026-07-29): attach の占有 / 奪取は parse 段で拒否する。
+                // kawaz 裁定 (2026-07-29): attach の占有 / 奪取は parse 段で拒否する。
                 "--exclusive",
                 "--detach-others",
             ] {
@@ -2171,7 +2171,7 @@ mod tests {
                 "shell {sh:?} still lists bogus snapshot include set (size/title)"
             );
         }
-        // CLI-Q2 裁定 (2026-07-29): daemon 未実装で必ず失敗する `style` / `scrollback` は
+        // kawaz 裁定 (2026-07-29): daemon 未実装で必ず失敗する `style` / `scrollback` は
         // include の候補に出さない。`scrollback` は `--layer` の値や `--scrollback-rows`
         // として正当に登場するので、include を宣言している行だけを見る (bash/zsh は
         // `--include`、fish は `-l include` と綴るので両方拾う)。

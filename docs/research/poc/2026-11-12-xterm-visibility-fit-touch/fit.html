@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>T2: non-leader content-fit</title>
+<link rel="stylesheet" href="/assets/vendor/xterm.css">
+<link rel="stylesheet" href="/assets/style.css">
+<style>
+  body { padding: 0; margin: 0; background: #222; }
+  /* 外枠 = pane。余白は端末の背景 (#111) と見分けがつく斜線にする (DR-0039 決定 6) */
+  #outer {
+    position: relative; overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+    background: repeating-linear-gradient(45deg, #2a2a2a 0 6px, #333 6px 12px);
+  }
+  #frame { flex: none; background: #111; }
+  /* session.js の #term の枠 (border/padding) は付けず、grid だけを測る */
+  #frame #term { border: 0; padding: 0; width: auto; overflow: visible; border-radius: 0; }
+</style>
+</head><body>
+<div id="outer"><div id="frame"><div id="term"></div></div></div>
+<script src="/assets/vendor/xterm.js"></script>
+<script src="/assets/vendor/addon-unicode11.js"></script>
+<script src="/assets/vendor/addon-web-links.js"></script>
+<script src="/poc/fit.js"></script>
+</body></html>

@@ -467,7 +467,6 @@ mod tests {
     #[test]
     fn selfpipe_roundtrip_via_raise() {
         let _guard = selfpipe_test_guard();
-        // mirrors ffi_wbtest.mbt: "sig_selfpipe_init and sig_drain: roundtrip via raise"
         let pipe = install_self_pipe().expect("init");
         register_self_pipe(Signal::SIGUSR1).expect("register");
         raise(Signal::SIGUSR1).expect("raise");
@@ -490,7 +489,7 @@ mod tests {
         panic!("self-pipe never observed SIGUSR1");
     }
 
-    /// R5-H6: SIGCHLD self-pipe wakes immediately when a child changes state
+    /// SIGCHLD self-pipe wakes immediately when a child changes state
     /// (= SIGSTOP / SIGCONT / exit). Verifies the self-pipe receives the
     /// SIGCHLD signal number byte without depending on the 500ms polling
     /// fallback in serve_loop.
@@ -682,7 +681,6 @@ print join(' ', @r), ' mask=', join(',', grep { $old->ismember($_) } 1..31), "\n
     #[test]
     fn install_winch_does_not_crash() {
         let _guard = signal_test_guard();
-        // mirrors ffi_wbtest.mbt: "sig_setup_winch: succeeds on pty master fd"
         let pty = crate::sys::pty::Pty::open(80, 24).expect("open pty");
         let master_raw = pty.master_fd().as_raw_fd();
         install_winch(pty.master_fd()).expect("install winch");

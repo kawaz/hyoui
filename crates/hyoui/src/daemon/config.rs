@@ -5,8 +5,7 @@ use std::path::PathBuf;
 /// viewport / PTY サイズの下限 (= 1 セル)。
 ///
 /// vt100 の grid は `size - 1` 系の計算を持つため、0 を渡すと
-/// `attempt to subtract with overflow` で panic する (= issue 2026-06-11 /
-/// 2026-07-30)。0 を弾く責務は「値の正規化側」に置き、下流 (vt100 / ioctl) は
+/// `attempt to subtract with overflow` で panic する。0 を弾く責務は「値の正規化側」に置き、下流 (vt100 / ioctl) は
 /// 常に 1 以上を受け取る前提にする。
 pub const SIZE_MIN: u16 = 1;
 
@@ -133,11 +132,11 @@ pub struct DaemonConfig {
     ///   未提示なら daemon は `error` kind=`auth.token-mismatch` で reject して
     ///   接続を切る (DR-0006 §6 lock token、`HYOUI_LOCK_TOKEN` 経路)
     ///
-    /// MVP では `None` 既定で運用 (= 同 UID + socket perm 0600 で十分とする)。
+    /// MVP では `None` 既定で運用 (= 同 UID + socket perm 0700 で十分とする)。
     /// 将来 TCP / WebSocket transport を加えるときに必須化する想定。
     pub expected_token: Option<String>,
 
-    /// R5-FB1: `hyoui run --until PATTERN`。子 PTY 出力に substring `PATTERN`
+    /// `hyoui run --until PATTERN`。子 PTY 出力に substring `PATTERN`
     /// が現れた瞬間、子 process group に SIGTERM を送って session を畳む。
     ///
     /// - `None`: 監視なし (= default)
@@ -154,7 +153,7 @@ pub struct DaemonConfig {
     ///
     /// - format: 純 raw bytes (= ANSI escape 込み)、`cat <path> > /dev/tty` で原寸再生可
     /// - 用途: SIGTSTP / SIGCONT 等の境界で何 bytes が流れているか post-mortem する
-    ///   観測道具 (DR-0014 §道具揃った段階の運用、Issue #1 検証)
+    ///   観測道具 (DR-0014 §道具揃った段階の運用)
     /// - daemon process 自身が file open / write_all。失敗時は stderr に 1 行 warn を
     ///   出して dump を諦める (= session 自体は止めない)。
     /// - `None` なら dump 無効 (= 既定)。
@@ -296,7 +295,7 @@ mod tests {
 
     #[test]
     fn normalize_size_clamps_zero_to_one() {
-        // issue 2026-06-11 / 2026-07-30: 0 を vt100 grid に渡すと subtract overflow
+        // 0 を vt100 grid に渡すと subtract overflow
         // で panic するので、正規化側で必ず 1 以上に倒す。
         assert_eq!(normalize_size(0, 0), (SIZE_MIN, SIZE_MIN));
         assert_eq!(normalize_size(80, 0), (80, SIZE_MIN));

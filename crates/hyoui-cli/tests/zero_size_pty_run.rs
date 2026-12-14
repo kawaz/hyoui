@@ -1,6 +1,6 @@
 //! winsize 未設定 (= 0x0) の PTY 上で `hyoui run` が起動できることの回帰 test。
 //!
-//! issue 2026-06-11 / 2026-07-30: `TIOCSWINSZ` を一度も呼ばれていない PTY
+//! `TIOCSWINSZ` を一度も呼ばれていない PTY
 //! (= `pty.openpty()` / `script -q /dev/null` / CI harness 経由) で起動すると、
 //! 0x0 がそのまま vt100 grid に渡って `attempt to subtract with overflow` で
 //! daemon が panic し、socket すら作られなかった。

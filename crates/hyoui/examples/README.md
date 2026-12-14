@@ -16,6 +16,7 @@ DR-0005〜DR-0008 を確定させるために実施した技術検証 PoC 群。
 | 06 | `06-lock-token-env` | `HYOUI_LOCK_TOKEN` env を子 process / 孫 process が `std::env::var` で受け取れるか (lock token の自動継承) | `docs/findings/2026-05-26-lock-token-env.md` |
 | 07 | `07-scrollback-ring` | `VecDeque<OutputChunk{ts, bytes}>` + size 制約 + `last_evicted_ts` 更新 + `--since-strict` 判定の synthetic test | `docs/findings/2026-05-26-scrollback-ring-buffer.md` |
 | 08 | `08-ansi-strip` | CSI / OSC / DCS / single char escape を strip して raw text を取り出す。03 の生 sample を入力にして動作確認 | `docs/findings/2026-05-26-ansi-strip.md` |
+| — | `sockat-sweep` | PoC ではなく道具。sockat が置き場に残した、終了済みプロセスのディレクトリと symlink を消す (`just test` が最後に呼ぶ) | DR-0041 決定 5 |
 
 ## 実行
 
@@ -23,7 +24,7 @@ DR-0005〜DR-0008 を確定させるために実施した技術検証 PoC 群。
 # 1 つだけ実行
 cargo run --example 02-multi-attach -- test
 
-# 全 example を build (= CI が走らせている健全性チェック)
+# 全 example を build (CI は同じ確認を下の clippy で行う)
 cargo build --examples
 ```
 
@@ -36,14 +37,10 @@ doc コメント冒頭を参照。
 - これらは **PoC = 設計検証用の使い捨て産物**。MVP の正規実装は `crates/hyoui/src/`
   にあり、PoC の知見は `src/scrollback.rs` / `src/strip.rs` 等として取り込まれている。
 - PoC の中身が陳腐化したら remove する。長期保管が目的ではない。
-- DR-0008 確定後の旧 `agent.rs` (= v0.0.0 PoC PTY ラッパー、697 行) は git history に
-  保存されている。必要に応じて `git show 24a6181e^:crates/hyoui/src/agent.rs` で参照可能。
 
 ## CI
 
-`cargo build --examples` が `.github/workflows/ci.yml` の `cargo build --workspace`
-で実行される (= 全 example が compile に通ることのみ保証)。実行テストは未自動化、
-手動 invoke を前提。
+`.github/workflows/ci.yml` が走らせる `just ci` の lint が `cargo clippy --workspace --all-targets` を実行し、全 example が compile に通ることだけを保証する。実行テストは未自動化で、手動で起動する前提。
 
 ## 関連
 

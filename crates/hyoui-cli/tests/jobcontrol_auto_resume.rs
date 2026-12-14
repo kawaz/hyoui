@@ -68,7 +68,7 @@ fn auto_resume_resumes_self_stopped_child() {
 /// 起動直後に self-stop する子。attach 成立時点で既に stopped なので、handshake
 /// snapshot 経由の resume 経路 (DR-0030 の発火点その 1) が効く。
 ///
-/// **仕様変更の記録**: 本 test は 2026-07-29 の kawaz 裁定 (👺RS-Q1) で期待値が
+/// **仕様変更の記録**: 本 test は 2026-07-29 の kawaz 裁定で期待値が
 /// 反転した。旧 test `notify_default_does_not_resume_self_stopped_child` は
 /// 「default では起こされない」を期待していたが、それは DR-0019 §3 (daemon は
 /// 勝手に起こさない) だけを見て `run` に同居する attach client を見落とした
@@ -141,8 +141,7 @@ fn run_resumes_child_that_stops_while_attached() {
 ///
 /// 上の 3 test は「子が復帰したか」を子の出力 (= RESUMED_MARKER) だけで見ており、
 /// daemon が保持する `child_stopped` latch が下りたかを一切見ていなかった。
-/// そのため「子は動いているのに status は stopped に貼り付く」状態
-/// (docs/issue/2026-06-12-bug-child-stopped-flag-not-cleared.md) を素通しし、
+/// そのため「子は動いているのに status は stopped に貼り付く」状態を素通しし、
 /// DR-0030 が実機で動いていないという誤診の原因になった。観測可能な state も
 /// 復帰することをここで押さえる。
 #[ignore = "PTY child + signal を使う、ローカルで --ignored 実行 (DR-0019)"]

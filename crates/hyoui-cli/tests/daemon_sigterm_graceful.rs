@@ -1,4 +1,4 @@
-//! issue 2026-06-11 優先3: daemon SIGTERM graceful shutdown の e2e。
+//! daemon SIGTERM graceful shutdown の e2e。
 //!
 //! 経路:
 //! ```
@@ -75,7 +75,7 @@ fn daemon_sigterm_terminates_child_and_unlinks_socket() {
     let _ = h.kill();
 }
 
-/// M1 (issue 2026-06-11 優先3 後退修正): graceful shutdown シーケンス中に届く
+/// graceful shutdown シーケンス中に届く
 /// **2 発目の SIGTERM** で daemon が即死せず、escalation → socket unlink が完走する。
 ///
 /// OS shutdown は「TERM → 猶予 → 再 TERM」が普通なので現実的なシナリオ。

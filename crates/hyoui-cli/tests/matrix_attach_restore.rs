@@ -68,7 +68,7 @@ fn wait_for_dump_contains(
 /// **観点**: screen state 正本 (= daemon 内の vt100 ScreenState) が子の bytes を
 /// 正しく反映しているか。DR-0013 §3 の Phase A 統合の最小確認。
 #[test]
-#[ignore = "matrix test: PTY/daemon を起動するため CI 環境 (= ubuntu-latest / macos-latest) で不安定。ローカルで `cargo test --workspace -- --ignored` を使って検証する。詳細は DR-0014 §マトリクス検証 + 2026-05-28 hotfix"]
+#[ignore = "matrix test: PTY/daemon を起動するため CI 環境 (= ubuntu-latest / macos-latest) で不安定。ローカルで `cargo test --workspace -- --ignored` を使って検証する。詳細は DR-0014 §マトリクス検証"]
 fn restore_simple_echo_visible_in_screen_dump() {
     let runner = HyouiTestRunner::new();
     let mut h = runner.spawn_hyoui(

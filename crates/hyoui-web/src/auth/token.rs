@@ -118,7 +118,7 @@ pub fn refresh_from_cookie_header(header: &str, endpoint: &Endpoint) -> Option<S
 
 /// 登録 jwt の claims (決定 2)。
 ///
-/// reference の `iss` (発行 instance の id) は**持たない** — 発行するのは CLI で、
+/// 発行 instance を指す `iss` は**持たない** — 発行するのは CLI で、
 /// 検証するのはどの unit でもよいので、指す対象が無い。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegistrationClaims {

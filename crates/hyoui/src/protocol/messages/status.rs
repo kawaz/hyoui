@@ -151,7 +151,7 @@ pub struct StatusResponse {
     /// daemon 起動時の cwd (= `hyoui run` の起動 dir、`hyoui list` 表示用)。
     ///
     /// 必須 field。daemon は `current_dir()` 失敗時にも `/` を入れて必ず value を載せる
-    /// (= v1.0 未満なので breaking change OK 方針、`memory: project_v1_0_breaking_change_ok`)。
+    /// (= v1.0 未満なので breaking change を許容する方針)。
     /// 「取得失敗」と「未指定」を区別したいケースは現状なく、空文字は invalid value。
     pub cwd: String,
     /// daemon の子 PTY として起動した argv (= `DaemonConfig::cmd`)。
@@ -242,7 +242,7 @@ mod tests {
     /// DR-0019 Update: 旧 daemon の StatusResponse (= `on-child-suspend` /
     /// `daemon-version` field 無し) を decode しても壊れず、policy=None (= unknown、
     /// CLI は `-` 表示) / version="" に倒れる。既定値 `Notify` に倒さない (= 実際と
-    /// 逆の値を断定表示しない、M3)。
+    /// 逆の値を断定表示しない)。
     #[test]
     fn legacy_status_response_without_new_fields_decodes_with_defaults() {
         use ciborium::Value;

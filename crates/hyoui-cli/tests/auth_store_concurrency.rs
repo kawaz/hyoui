@@ -1,4 +1,4 @@
-//! 認証 state を **本物の複数プロセス** で共有する (DR-0036 決定 4 / W2-4 の gate)。
+//! 認証 state を **本物の複数プロセス** で共有する (DR-0036 決定 4)。
 //!
 //! `crates/hyoui-web/src/auth/store.rs` の unit test は同一プロセス内の thread で
 //! lock が効くことを見る。ここで見るのはその外側 — 2 つの unit と CLI が別プロセス

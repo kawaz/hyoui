@@ -14,39 +14,46 @@
 <title>hyoui web — sessions</title>
 <link rel="stylesheet" href="assets/style.css">
 </head>
-<body>
+<body class="index-page">
 <header>
   <h1>hyoui sessions</h1>
-  <p class="meta">
-    <!-- レイアウトシフト対策 (task 3) + PWA 用 reload (task 4)。詳細は session.html 参照。 -->
-    <button id="reload" class="reload-btn" type="button" title="reload page (PWA 用)" aria-label="reload page">↻</button>
-    <button id="refresh" type="button">refresh</button>
-    <label><input type="checkbox" id="auto" checked> auto refresh</label>
-    <span class="sep">·</span>
-    <span id="status" class="status-text">loading…</span>
-  </p>
 </header>
-<main>
-  <table id="sessions">
-    <thead>
-      <tr>
-        <th data-sort="session_id">session_id</th>
-        <th data-sort="status">status</th>
-        <th data-sort="uptime" title="uptime since started">uptime</th>
-        <th data-sort="clients" title="attached clients">clients</th>
-        <th data-sort="suspend" title="on-child-suspend policy (notify: leader へ通知のみ / auto-resume: daemon が SIGCONT で復帰)">suspend</th>
-        <th data-sort="version">version</th>
-        <th data-sort="argv">argv</th>
-        <th data-sort="cwd">cwd</th>
-      </tr>
-    </thead>
-    <tbody></tbody>
-  </table>
-  <p id="empty" class="empty" hidden>No sessions found. Start one with <code>hyoui run &lt;cmd&gt;</code>.</p>
+<main class="list">
+  <div class="list-toolbar" role="search">
+    <input id="query" class="list-query" type="search" placeholder="絞り込み (空白区切りで AND)"
+           aria-label="session を絞り込む" aria-describedby="count"
+           autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+    <button id="refresh" class="list-refresh" type="button">一覧を更新</button>
+    <p class="list-status" aria-live="polite">
+      <span id="count" class="list-count"></span>
+      <span id="status" class="list-fetched">読み込み中</span>
+    </p>
+    <button id="reload" class="list-reload" type="button"
+            title="ページを再読み込み (アドレスバーの無い PWA 用)" aria-label="ページを再読み込み">↻</button>
+  </div>
+  <div class="list-scroll">
+    <table id="sessions" class="sessions">
+      <thead>
+        <tr>
+          <th class="c-session_id" data-sort="session_id" aria-sort="none"><div class="cell"><button type="button">session</button></div></th>
+          <th class="c-status" data-sort="status" aria-sort="none"><div class="cell"><button type="button">status</button></div></th>
+          <th class="c-argv" data-sort="argv" aria-sort="none"><div class="cell"><button type="button">argv</button></div></th>
+          <th class="c-cwd" data-sort="cwd" aria-sort="none"><div class="cell"><button type="button">cwd</button></div></th>
+          <th class="c-uptime" data-sort="uptime" aria-sort="none"><div class="cell"><button type="button" title="起動からの経過時間">uptime</button></div></th>
+          <th class="c-clients" data-sort="clients" aria-sort="none"><div class="cell"><button type="button" title="attach 中の client 数">clients</button></div></th>
+          <th class="c-suspend" data-sort="suspend" aria-sort="none"><div class="cell"><button type="button" title="子が停止した時の扱い (notify: leader へ通知のみ / auto-resume: daemon が SIGCONT で復帰)">suspend</button></div></th>
+          <th class="c-version" data-sort="version" aria-sort="none"><div class="cell"><button type="button" title="daemon の版">version</button></div></th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+    <p id="empty" class="list-empty" hidden></p>
+  </div>
 </main>
 <script src="assets/contract.js"></script>
 <script src="assets/auth-share.js"></script>
 <script src="assets/auth.js"></script>
+<script src="assets/sessions-view.js"></script>
 <script src="assets/index.js"></script>
 </body>
 </html>

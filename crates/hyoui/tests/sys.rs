@@ -13,8 +13,8 @@ use hyoui::sys::wait::{WaitOutcome, wait_for_status};
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 
-/// `forkpty` echo test (mirrors bootstrap's
-/// "pty_spawnv: echo hello returns valid pid and waitpid succeeds").
+/// `forkpty` echo test: spawning `echo hello` returns a valid pid and
+/// `waitpid` succeeds with exit status 0.
 #[test]
 fn forkpty_echo_returns_status_zero() {
     let spawned = Pty::spawn(&["echo", "hello"], 80, 24, None).expect("spawn");

@@ -5,8 +5,7 @@
 //!
 //! - [`handle_client_frame`]: client から受け取った 1 frame を kind 別に振り分け
 //! - [`handle_control_message`]: CBOR control message の kind 別 dispatcher
-//!   (R4-M2 解消: 311 行の単一 match を 36 行 dispatcher + 10 個の handler に
-//!   分解、cap / mode check を helper 化)
+//!   (kind ごとの handler に分解し、cap / mode check は helper にまとめる)
 //! - [`ClientFrameOutcome`]: frame 処理結果 (= Continue / DropClient /
 //!   TerminateSession)
 //! - [`FrameOrError`]: serve_loop が frame 取得を Vec に集めるための中間型
@@ -41,8 +40,8 @@ use nix::unistd::Pid;
 use crate::protocol::messages::{
     ClientInfo, ErrorCode, ErrorMessage, LeaderNotify, LockResponse, LockResult, ModeChange,
     RecordInfo, RecordListResponse, RecordStartRequest, RecordStartResponse, RecordStopRequest,
-    RecordStopResponse, ScreenBufferKind, ScreenCursorSnap, ScreenDumpRequest, ScreenDumpResponse,
-    ScreenModeSnap, ScreenWindowSize, SnapshotComponent, StateSnapshotRequest,
+    RecordStopResponse, ResizeNotify, ScreenBufferKind, ScreenCursorSnap, ScreenDumpRequest,
+    ScreenDumpResponse, ScreenModeSnap, ScreenWindowSize, SnapshotComponent, StateSnapshotRequest,
     StateSnapshotResponse, StatusResponse, TailRequest,
 };
 use crate::protocol::{ControlMessage, Frame, Mode, TYPE_CBOR_CONTROL, TYPE_RAW_DATA};
@@ -82,8 +81,8 @@ pub(super) enum ClientFrameOutcome {
     DropClients {
         /// drop する client の `clients` 内 index 集合。
         indices: Vec<usize>,
-        /// in-flight handshake (= pending) もキャンセルするか (codex review
-        /// 2026-06-12)。others/all の意味は「この時点で session に attach
+        /// in-flight handshake (= pending) もキャンセルするか。
+        /// others/all の意味は「この時点で session に attach
         /// しよう/している接続を引き剥がす」なので、成立しかけの pending を
         /// 生き残らせると race 下で意味が崩れる。serve_loop が true を見たら
         /// `pending_handshakes` を clear する (= entry drop で worker 側 socket
@@ -118,7 +117,7 @@ pub(super) fn handle_client_frame(
     match frame.ty {
         TYPE_RAW_DATA => {
             // DR-0028 §2 (Phase 3): upgrade.request 受理後は新規 raw_data を全 client で
-            // reject する (= 「drain 完了 → exec」意味論、UPG-Q3=a)。error kind は
+            // reject する (= 「drain 完了 → exec」意味論)。error kind は
             // `upgrade.rejected`。record にも一件だけ痕跡を残したいが hot path なので
             // per-frame push は避け、ここでは error notify + Continue のみ (record は
             // upgrade.request 受理時の lifecycle event が代表)。
@@ -183,17 +182,17 @@ pub(super) fn handle_client_frame(
     }
 }
 
-// === CBOR control message dispatcher (R4-M2 解消) ===
+// === CBOR control message dispatcher ===
 
-/// CBOR control message を kind 別 handler に dispatch する (R4-M2 解消)。
+/// CBOR control message を kind 別 handler に dispatch する。
 ///
-/// 旧実装の 311 行単一 `match` を、kind ごとの `handle_*` 関数 +
+/// kind ごとの `handle_*` 関数 +
 /// 共通 cap_check / mode_check helper (= [`ensure_cap`] / [`ensure_rw_mode`] /
-/// [`ensure_leader`]) に分解した。各 handler は self-contained で、引数を
+/// [`ensure_leader`]) で構成する。各 handler は self-contained で、引数を
 /// 通じて必要な state (`SessionState`, `ClientHandle` slice, scrollback, config)
 /// を受け取る。
 ///
-/// Phase 10-11 の state 更新と broadcast を担う。
+/// lock / leader / status 等の state 更新と broadcast を担う。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_control_message(
     pty: &Pty,
@@ -259,6 +258,7 @@ pub(super) fn handle_control_message(
         | ControlMessage::DetachAck(_)
         | ControlMessage::LockResponse(_)
         | ControlMessage::LeaderNotify(_)
+        | ControlMessage::ResizeNotify(_)
         | ControlMessage::ModeChange(_)
         | ControlMessage::StatusResponse(_)
         | ControlMessage::TailData(_)
@@ -280,7 +280,7 @@ pub(super) fn handle_control_message(
 /// leader が follow / auto-resume 政策の延長で「子を SIGCONT で起こせ」と daemon に
 /// 要求する経路。daemon は `killpg(child_pgid, SIGCONT)` で子 pgrp 全体に SIGCONT。
 ///
-/// suspend/resume の外側端末状態管理 (= issue 2026-06-11): SIGCONT で子を起こす
+/// suspend/resume の外側端末状態管理: SIGCONT で子を起こす
 /// **前に** 要求元 client へ attach redraw bytes (`build_attach_redraw` = DR-0013
 /// Phase A と同一機構) を送る。これにより client は子が出力を再開する前に
 /// 画面・端末モード (alt screen / cursor 可視 / bracketed paste off 等) を
@@ -468,14 +468,14 @@ pub(super) fn signal_name_to_nix_signal(name: &str) -> Option<Signal> {
 /// 返す。serve_loop が `indices` を `indices_to_drop` に展開し、leader cascade /
 /// lock auto-release を既存経路で処理する。`cancel_pending: true` により in-flight
 /// handshake (= pending) も同時にキャンセルされる (= 成立しかけの接続が detach を
-/// すり抜ける race を防ぐ、codex review 2026-06-12)。
+/// すり抜ける race を防ぐ)。
 fn handle_detach_target(
     idx: usize,
     detach: crate::protocol::messages::Detach,
     clients: &mut [ClientHandle],
 ) -> ClientFrameOutcome {
     use crate::protocol::messages::DetachTarget;
-    // Fable review M2 (2026-06-12): Others/All は他 client を引き剥がす破壊的操作
+    // Others/All は他 client を引き剥がす破壊的操作
     // なので Signal と同じ権限ゲート (= Rw / RwNoLeader 可、Ro 観察者は不可) を
     // 適用する。Myself は自分が抜けるだけなので mode 不問 (= 従来通り)。
     if !matches!(detach.target, DetachTarget::Myself)
@@ -511,7 +511,7 @@ fn handle_detach_target(
     }
 }
 
-/// `detach.ack` を要求元の送信 queue に積む (DR-0020 §4 / Fable Minor3)。
+/// `detach.ack` を要求元の送信 queue に積む (DR-0020 §4)。
 ///
 /// 要求元が drop 対象 (= All) でも ack は届く: drop される client は serve_loop 後段で
 /// closing (DR-0037 段階 4) に移り、送信 queue を書き終えてから close される (相手が読まない
@@ -528,7 +528,6 @@ fn send_detach_ack(ch: &ClientHandle, dropped_count: u64) {
 /// Kill は session 全体 terminate なので `Mode::Rw` (= leader 取りうる
 /// 主導 client) のみ許可。`Mode::Ro` (観察者) と `Mode::RwNoLeader`
 /// (入力可だが leader 取らない補助 client) は session を畳む権限なし。
-/// (Round2 #6: 旧実装は `!Ro` ガードで RwNoLeader も通過していた)
 fn handle_kill(
     child: Pid,
     idx: usize,
@@ -696,6 +695,14 @@ fn handle_leader_request(
 ///
 /// PTY 側の TIOCSWINSZ に加え、DR-0013 Phase B から **ScreenState 側も同期 resize**
 /// する (= input log replay で primary buffer の cell grid を再構築、§7)。
+///
+/// DR-0044: 寸法が変わった時は、cap `resize-notify-v1` を持つ全 client (leader 自身も
+/// 含む) へ `resize.notify` を配る。送信 queue に積むのは TIOCSWINSZ の直後で、子が
+/// SIGWINCH を受けて出す出力は TIOCSWINSZ より後に PTY から読んで積むので、各 client
+/// の queue 上ではこの通知が新しい寸法での出力より前に並ぶ。TIOCSWINSZ より前に子が
+/// 出してまだ読んでいなかった出力は通知の後ろに並ぶ (実端末でも resize の瞬間に画面に
+/// 届いていない出力は新しい寸法で描かれるので、同じ扱いになる)。
+/// 寸法が変わらない resize (leader が同じ大きさを送り直した) では配らない。
 fn handle_resize(
     pty: &Pty,
     idx: usize,
@@ -706,6 +713,7 @@ fn handle_resize(
     if ensure_leader(&clients[idx], "resize requires leader role").is_err() {
         return ClientFrameOutcome::Continue;
     }
+    let before = screen_state.size();
     // sanitize: 0×0 や巨大値で curses 系子が壊れることがあるので clamp
     // (= 初期サイズ経路と共通の `normalize_size`)。
     let (cols, rows) = crate::daemon::normalize_size(r.cols, r.rows);
@@ -714,14 +722,38 @@ fn handle_resize(
     // replay する (primary buffer 中は cell が再構築、alt screen 中は子側 redraw を
     // 期待して flag のみ復元)。
     screen_state.resize(rows, cols);
-    ClientFrameOutcome::Continue
+    let (rows, cols) = screen_state.size();
+    if (rows, cols) == before {
+        return ClientFrameOutcome::Continue;
+    }
+    let overflow = super::broadcast::broadcast_control_with_cap(
+        clients,
+        &ControlMessage::ResizeNotify(ResizeNotify { cols, rows }),
+        "resize-notify-v1",
+    );
+    // 送信 queue が溢れた client は、通知を受け取らないまま残すと以後の出力を古い grid で
+    // 描くことになる。backpressure の切断 (DR-0008 §8.2) と同じく切る。
+    let indices: Vec<usize> = clients
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| overflow.contains(&c.id))
+        .map(|(i, _)| i)
+        .collect();
+    if indices.is_empty() {
+        ClientFrameOutcome::Continue
+    } else {
+        ClientFrameOutcome::DropClients {
+            indices,
+            cancel_pending: false,
+        }
+    }
 }
 
 /// `ControlMessage::LockAcquire` を処理する。
 ///
-/// - D7: lock cap が必要
-/// - R4-C7: Mode::Ro は lock を取れない
-/// - R4-C9: idempotency — 同じ client が既に holder ならそのまま Acquired を返す
+/// - lock cap が必要
+/// - Mode::Ro は lock を取れない
+/// - idempotency — 同じ client が既に holder ならそのまま Acquired を返す
 /// - 他 client が holder なら Denied (wait queue は MVP 未実装、wait=true でも Denied)
 /// - lock 取得成功時は mode.change を broadcast
 fn handle_lock_acquire(
@@ -732,11 +764,11 @@ fn handle_lock_acquire(
     daemon_state: &mut DaemonState,
 ) -> ClientFrameOutcome {
     let ch_id = clients[idx].id;
-    // D7: lock cap が無いと LockAcquire 受理しない
+    // lock cap が無いと LockAcquire 受理しない
     if ensure_cap(&clients[idx], "lock", "lock.acquire requires `lock` cap").is_err() {
         return ClientFrameOutcome::Continue;
     }
-    // R4-C7: Mode::Ro (= 観察者) は lock を取れない。
+    // Mode::Ro (= 観察者) は lock を取れない。
     // 旧実装は mode をチェックしておらず、Ro client が LockAcquire を送ると
     // session 全体を Locked 化して rw client の書き込みを止められる
     // session DoS が成立していた。DR-0008 §2.3 の意図 (= leader/lock は
@@ -774,7 +806,7 @@ fn handle_lock_acquire(
         .iter()
         .any(|e| matches!(e, LockEvent::TokenRequired { .. }))
     {
-        // R5-H11: urandom 失敗は当該 client への Denied + InternalError で返し
+        // urandom 失敗は当該 client への Denied + InternalError で返し
         // session は継続する (= `panic = "abort"` 下で daemon abort → 全 client
         // 巻き添え切断、を避ける。同 UID 攻撃者の EMFILE/ENFILE 起因 DoS 対策)。
         let token = match generate_lock_token() {
@@ -834,8 +866,8 @@ fn handle_lock_acquire(
         execute_with_feedback(daemon_state, out.effects, clients, &mut Vec::new());
         return ClientFrameOutcome::Continue;
     }
-    // idempotent Acquired (R4-C9) / Denied (wait queue 未実装、DR-0008 Round2 #3 の
-    // 1 request → 1 response 契約): 応答 Effect は reduce_msg が組み立て済み。
+    // idempotent Acquired / Denied (wait queue 未実装、1 request → 1 response
+    // 契約): 応答 Effect は reduce_msg が組み立て済み。
     execute_with_feedback(daemon_state, out.effects, clients, &mut Vec::new());
     ClientFrameOutcome::Continue
 }
@@ -908,7 +940,7 @@ fn handle_record_start_request(
     }
     let started_by_client_id = clients[idx].id;
     // TODO(Phase 6): argv / cwd を sensitive pattern で sanitize する。本 Phase は
-    // unsanitized で渡す (= jsonl header に raw 値が乗る、kawaz の認可境界内前提)。
+    // unsanitized で渡す (= jsonl header に raw 値が乗る、daemon を起動した user の認可境界内前提)。
     let session_info = SessionInfo {
         session_id: config.session_id.clone(),
         daemon_pid: std::process::id(),
@@ -1071,7 +1103,7 @@ fn handle_tail_request_dispatch(
     clients: &mut [ClientHandle],
     scrollback: &Scrollback,
 ) -> ClientFrameOutcome {
-    // D7: tail-v1 cap が intersect から落ちている client は reject
+    // tail-v1 cap が intersect から落ちている client は reject
     if ensure_cap(
         &clients[idx],
         "tail-v1",
@@ -1808,7 +1840,7 @@ mod tests {
     }
 
     /// detach target 別に「drop 対象 client index 集合 + pending キャンセル」が正しいか
-    /// (DR-0020 §4 + codex review 2026-06-12)。3 client・self_idx=1 (= 中央、rw) で:
+    /// (DR-0020 §4)。3 client・self_idx=1 (= 中央、rw) で:
     /// - Myself → 自分のみ ([1])、pending 不干渉
     /// - Others → 自分以外全部 ([0, 2]) + pending キャンセル
     /// - All    → 全部 ([0, 1, 2]) + pending キャンセル
@@ -1818,7 +1850,7 @@ mod tests {
 
         let make_clients = || {
             let c0 = record_test_client();
-            // self (= idx 1) は rw (= Others/All の権限ゲートを通す、Fable M2)。
+            // self (= idx 1) は rw (= Others/All の権限ゲートを通す)。
             let mut c1 = record_test_client();
             c1.mode = Mode::Rw;
             let c2 = record_test_client();
@@ -1859,7 +1891,7 @@ mod tests {
         assert_eq!(detach_outcome_indices(out, self_idx), (vec![0, 1, 2], true));
     }
 
-    /// Fable review M2 regression: Ro 観察者は Others/All で他 client を蹴れない
+    /// regression: Ro 観察者は Others/All で他 client を蹴れない
     /// (= Signal と同じ権限ゲート)。ModeNotAllowed が返り、誰も drop されない。
     /// Myself は自分が抜けるだけなので Ro でも許容 (= 従来通り)。
     #[test]
@@ -1989,7 +2021,7 @@ mod tests {
             .expect("client handle")
     }
 
-    /// issue 2026-06-11: `session.child.resume.request` 受信時、daemon は SIGCONT
+    /// `session.child.resume.request` 受信時、daemon は SIGCONT
     /// より前に要求元 client へ attach redraw bytes (= raw_data frame) を push する。
     /// screen state に出力がある状態なら redraw frame が非空で届くことを固定する。
     #[test]
@@ -2218,6 +2250,164 @@ mod tests {
             clients[1].pop_queued_frame().is_none(),
             "状態不変の再要求を他 client へ broadcast しない"
         );
+    }
+
+    // ──────────────────────────────────────────────────────────────────────
+    // DR-0044: resize.notify (leader の resize が適用された後の寸法を配る)
+    // ──────────────────────────────────────────────────────────────────────
+    //
+    // 配る相手は「cap `resize-notify-v1` を持つ attach 中の全 client」。leader 自身も
+    // 含む (= daemon が丸めた後の寸法を leader も知れる)。ro も含む (= この通知の主な
+    // 受け手は、自分では resize できない非 leader)。cap の無い client には送らない
+    // (= 未知 kind で decode error にさせない)。
+
+    const RESIZE_NOTIFY_CAP: &str = "resize-notify-v1";
+
+    fn queued_resize_notify(ch: &ClientHandle) -> Option<ResizeNotify> {
+        let payload = ch.pop_queued_frame()?;
+        let frame = Frame::decode_from(&mut payload.as_slice()).expect("decode frame");
+        match ControlMessage::decode_from(frame.body.as_slice()).expect("decode") {
+            ControlMessage::ResizeNotify(n) => Some(n),
+            other => panic!("expected resize.notify, got {other:?}"),
+        }
+    }
+
+    fn resize(cols: u16, rows: u16) -> crate::protocol::messages::Resize {
+        crate::protocol::messages::Resize { cols, rows }
+    }
+
+    /// leader の resize で寸法が変わると、cap を持つ全 client (leader / rw / ro) に同じ
+    /// 寸法の resize.notify が 1 通ずつ積まれ、cap の無い client には何も積まれない。
+    #[test]
+    fn leader_resize_notifies_every_capable_client_including_leader() {
+        let pty = Pty::open(80, 24).expect("pty");
+        let mut screen_state = ScreenState::new(24, 80, 100);
+        let mut clients = vec![
+            leader_test_client(1, Mode::Rw, true, vec![RESIZE_NOTIFY_CAP.into()]),
+            leader_test_client(2, Mode::Rw, false, vec![RESIZE_NOTIFY_CAP.into()]),
+            leader_test_client(3, Mode::Ro, false, vec![RESIZE_NOTIFY_CAP.into()]),
+            leader_test_client(4, Mode::Ro, false, vec!["data".into()]),
+        ];
+
+        let outcome = handle_resize(&pty, 0, resize(120, 40), &mut clients, &mut screen_state);
+        assert!(matches!(outcome, ClientFrameOutcome::Continue));
+
+        for ch in &clients[..3] {
+            assert_eq!(
+                queued_resize_notify(ch),
+                Some(ResizeNotify {
+                    cols: 120,
+                    rows: 40
+                }),
+                "client {} must be notified",
+                ch.id
+            );
+            assert!(ch.pop_queued_frame().is_none(), "exactly one notify");
+        }
+        assert!(
+            clients[3].pop_queued_frame().is_none(),
+            "cap の無い client には送らない"
+        );
+        assert_eq!(screen_state.size(), (40, 120));
+    }
+
+    /// 通知の値は leader が送った値ではなく daemon が適用した寸法 (= 上下限で丸めた後)。
+    /// 0x0 は 1x1 に丸められるので、通知も 1x1 になる (= 受けた側が 0 列の grid を
+    /// 作らない)。
+    #[test]
+    fn resize_notify_reports_the_clamped_size() {
+        let pty = Pty::open(80, 24).expect("pty");
+        let mut screen_state = ScreenState::new(24, 80, 100);
+        let mut clients = vec![leader_test_client(
+            1,
+            Mode::Rw,
+            true,
+            vec![RESIZE_NOTIFY_CAP.into()],
+        )];
+
+        handle_resize(&pty, 0, resize(0, 0), &mut clients, &mut screen_state);
+
+        let (min_cols, min_rows) = crate::daemon::normalize_size(0, 0);
+        assert_eq!(
+            queued_resize_notify(&clients[0]),
+            Some(ResizeNotify {
+                cols: min_cols,
+                rows: min_rows
+            })
+        );
+    }
+
+    /// 寸法が変わらない resize (leader が同じ大きさを送り直した) では通知しない。
+    /// CLI の leader は WINCH のたびに resize を送るので、ここで配ると変化の無い通知が
+    /// 全 client に流れ続ける。
+    #[test]
+    fn resize_to_the_same_size_does_not_notify() {
+        let pty = Pty::open(80, 24).expect("pty");
+        let mut screen_state = ScreenState::new(24, 80, 100);
+        let mut clients = vec![
+            leader_test_client(1, Mode::Rw, true, vec![RESIZE_NOTIFY_CAP.into()]),
+            leader_test_client(2, Mode::Ro, false, vec![RESIZE_NOTIFY_CAP.into()]),
+        ];
+
+        handle_resize(&pty, 0, resize(80, 24), &mut clients, &mut screen_state);
+
+        assert!(clients[0].pop_queued_frame().is_none());
+        assert!(clients[1].pop_queued_frame().is_none());
+    }
+
+    /// 非 leader の resize は従来どおり mode.not-leader で拒否し、寸法も変えず、誰にも
+    /// resize.notify を送らない (= 通知は「適用された resize」だけを表す)。
+    #[test]
+    fn non_leader_resize_is_rejected_without_notify() {
+        let pty = Pty::open(80, 24).expect("pty");
+        let mut screen_state = ScreenState::new(24, 80, 100);
+        let mut clients = vec![
+            leader_test_client(1, Mode::Rw, true, vec![RESIZE_NOTIFY_CAP.into()]),
+            leader_test_client(2, Mode::Rw, false, vec![RESIZE_NOTIFY_CAP.into()]),
+        ];
+
+        handle_resize(&pty, 1, resize(120, 40), &mut clients, &mut screen_state);
+
+        match recv_control_from_queue(&clients[1]) {
+            ControlMessage::Error(error) => assert_eq!(error.code, ErrorCode::ModeNotLeader),
+            other => panic!("expected mode.not-leader, got {other:?}"),
+        }
+        assert!(clients[1].pop_queued_frame().is_none());
+        assert!(clients[0].pop_queued_frame().is_none());
+        assert_eq!(screen_state.size(), (24, 80));
+    }
+
+    /// 送信 queue が溢れて通知を積めなかった client は切る (DropClients で返す)。通知を
+    /// 受け取らないまま残すと、その client は以後の出力を古い grid で描き続ける。
+    /// 溢れなかった client は残る。
+    #[test]
+    fn client_whose_queue_overflows_on_resize_notify_is_dropped() {
+        let pty = Pty::open(80, 24).expect("pty");
+        let mut screen_state = ScreenState::new(24, 80, 100);
+        let (_a, b) = std::os::unix::net::UnixStream::pair().expect("pair");
+        // 上限 1 byte で queue に既に 1 frame 積んである = 次の frame は溢れる。
+        let slow = ClientHandle::new(2, Mode::Ro, false, vec![RESIZE_NOTIFY_CAP.into()], b, 1)
+            .expect("client handle");
+        assert!(send_control(
+            &slow,
+            ControlMessage::LeaderNotify(LeaderNotify { client_id: None })
+        ));
+        let mut clients = vec![
+            leader_test_client(1, Mode::Rw, true, vec![RESIZE_NOTIFY_CAP.into()]),
+            slow,
+        ];
+
+        match handle_resize(&pty, 0, resize(120, 40), &mut clients, &mut screen_state) {
+            ClientFrameOutcome::DropClients {
+                indices,
+                cancel_pending,
+            } => {
+                assert_eq!(indices, vec![1]);
+                assert!(!cancel_pending, "resize は in-flight handshake に触れない");
+            }
+            _ => panic!("溢れた client を DropClients で返すべき"),
+        }
+        assert!(queued_resize_notify(&clients[0]).is_some());
     }
 
     // ──────────────────────────────────────────────────────────────────────

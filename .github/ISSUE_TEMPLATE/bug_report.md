@@ -33,6 +33,8 @@ hyoui run -- ...
 
 ## Logs / output
 
+<!-- The daemon log of a session is <state root>/sessions/logs/<session id>.log (by default ~/.local/state/hyoui/sessions/logs/). -->
+
 <details>
 <summary>relevant log excerpt</summary>
 
@@ -44,4 +46,4 @@ hyoui run -- ...
 
 ## Additional context
 
-<!-- Anything else: a `docs/journal/`-worthy hypothesis, a related DR / runbook, etc. -->
+<!-- Anything else: a hypothesis about the cause, a related DR / runbook, etc. -->

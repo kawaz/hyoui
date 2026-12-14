@@ -17,7 +17,7 @@ use std::io::{Read, Write};
 
 use serde::{Deserialize, Serialize};
 
-/// CBOR decode 時の最大再帰深度 (R5-AUD-C1)。
+/// CBOR decode 時の最大再帰深度 (認証前 stack overflow DoS 対策)。
 ///
 /// ciborium の default は 256 で、`panic = "abort"` 設定 + 16 MiB frame 上限と
 /// 組み合わさると、認証前 (= handshake token 検証より前) の `decode_from` 経路で
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 /// 必要になることはない。16 段の余裕を持たせて拒否ライン (= 16 を超える深さの
 /// CBOR は [`ControlMessageError::Decode`] で reject) とする。
 ///
-/// この値を上げる場合は stack overflow リスクの再評価が必要 (R5-AUD-C1 を参照)。
+/// この値を上げる場合は stack overflow リスクの再評価が必要 (上記の DoS を参照)。
 pub const MAX_CBOR_RECURSION_DEPTH: usize = 16;
 
 mod control;
@@ -46,7 +46,7 @@ mod status;
 mod tail;
 mod upgrade;
 
-pub use control::{Resize, Signal};
+pub use control::{Resize, ResizeNotify, Signal};
 pub use error::{ErrorCode, ErrorMessage};
 pub use handshake::{
     HandshakeRequest, HandshakeResponse, MAX_CAP_LEN, MAX_CAPS_COUNT, MAX_TOKEN_LEN, Mode,
@@ -102,6 +102,11 @@ pub enum ControlMessage {
     /// `kind = "resize"` — leader → daemon、TIOCSWINSZ。
     #[serde(rename = "resize")]
     Resize(Resize),
+
+    /// `kind = "resize.notify"` — daemon → client、`resize` が適用された後の画面寸法
+    /// (DR-0044、cap `resize-notify-v1` 要)。
+    #[serde(rename = "resize.notify")]
+    ResizeNotify(ResizeNotify),
 
     /// `kind = "signal"` — client → daemon → 子、明示 signal 送信。
     #[serde(rename = "signal")]
@@ -283,9 +288,11 @@ impl ControlMessage {
     /// daemon が要求と無関係に送ってくる通知か (= 応答を 1 つ待つ client が読み飛ばして
     /// 次の frame を待ってよい message か)。
     ///
-    /// 対象は次の 4 つ。どれも待っている応答とは無関係で、受けても応答は後から届く:
+    /// 対象は次の 5 つ。どれも待っている応答とは無関係で、受けても応答は後から届く:
     ///
     /// - `mode.change` / `leader.notify`: 全 client に broadcast
+    /// - `resize.notify`: 画面寸法の変化。`resize-notify-v1` を持つ全 client に broadcast
+    ///   (one-shot の CLI も既定の cap 集合で handshake するので届く)
     /// - `session.child.stopped.notify`: 子の停止。`child-state-v1` を持つ全 rw client に
     ///   broadcast (ro client には来ない)
     /// - `upgrade.ack`: upgrade の開始。`upgrade-v1` を持つ全 client に broadcast。後で
@@ -299,6 +306,7 @@ impl ControlMessage {
             self,
             ControlMessage::ModeChange(_)
                 | ControlMessage::LeaderNotify(_)
+                | ControlMessage::ResizeNotify(_)
                 | ControlMessage::SessionChildStoppedNotify(_)
                 | ControlMessage::UpgradeAck(_)
         )
@@ -318,7 +326,7 @@ impl ControlMessage {
     /// 再帰深度は [`MAX_CBOR_RECURSION_DEPTH`] で制限されており、これを超える
     /// nested CBOR は [`ControlMessageError::Decode`]
     /// (= `ciborium::de::Error::RecursionLimitExceeded`) として拒否される
-    /// (R5-AUD-C1: 認証前 stack overflow DoS 対策)。
+    /// (認証前 stack overflow DoS 対策)。
     ///
     /// # Errors
     ///
@@ -383,8 +391,106 @@ mod tests {
             leader: true,
             mode: Mode::Rw,
             child_stopped: true,
+            window_size: Some(ScreenWindowSize {
+                rows: 40,
+                cols: 132,
+            }),
         });
         assert_eq!(roundtrip(&msg), msg);
+    }
+
+    /// `handshake.response` の `window-size` は後から足した任意 field (DR-0044)。
+    /// この field を載せない daemon の応答も decode でき、その時は「不明」(= `None`) に
+    /// なる。`None` の時は wire に key を出さない (= 受ける側の判定は欠落 1 通りで済む)。
+    #[test]
+    fn handshake_response_window_size_is_optional_on_the_wire() {
+        // window-size を持たない応答を手で組む (= field を知らない daemon が送る形)。
+        let legacy = ciborium::Value::Map(vec![
+            (
+                ciborium::Value::Text("kind".into()),
+                ciborium::Value::Text("handshake.response".into()),
+            ),
+            (
+                ciborium::Value::Text("caps".into()),
+                ciborium::Value::Array(vec![ciborium::Value::Text("data".into())]),
+            ),
+            (
+                ciborium::Value::Text("session-id".into()),
+                ciborium::Value::Text("s".into()),
+            ),
+            (
+                ciborium::Value::Text("client-id".into()),
+                ciborium::Value::Integer(1.into()),
+            ),
+            (
+                ciborium::Value::Text("leader".into()),
+                ciborium::Value::Bool(false),
+            ),
+            (
+                ciborium::Value::Text("mode".into()),
+                ciborium::Value::Text("ro".into()),
+            ),
+        ]);
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&legacy, &mut bytes).expect("encode legacy");
+        match ControlMessage::decode_from(bytes.as_slice()).expect("decode legacy") {
+            ControlMessage::HandshakeResponse(r) => assert_eq!(r.window_size, None),
+            other => panic!("expected handshake.response, got {other:?}"),
+        }
+
+        let unknown = ControlMessage::HandshakeResponse(HandshakeResponse {
+            caps: vec![],
+            session_id: "s".into(),
+            client_id: 1,
+            leader: false,
+            mode: Mode::Ro,
+            child_stopped: false,
+            window_size: None,
+        });
+        let value: ciborium::Value =
+            ciborium::from_reader(unknown.encode_to_vec().expect("encode").as_slice())
+                .expect("decode value");
+        let ciborium::Value::Map(fields) = value else {
+            panic!("handshake.response must encode as a CBOR map");
+        };
+        assert!(
+            !fields
+                .iter()
+                .any(|(k, _)| k == &ciborium::Value::Text("window-size".into())),
+            "None の window-size は wire に出さない"
+        );
+
+        let known = ControlMessage::HandshakeResponse(HandshakeResponse {
+            window_size: Some(ScreenWindowSize { rows: 24, cols: 80 }),
+            ..match unknown {
+                ControlMessage::HandshakeResponse(r) => r,
+                _ => unreachable!(),
+            }
+        });
+        let value: ciborium::Value =
+            ciborium::from_reader(known.encode_to_vec().expect("encode").as_slice())
+                .expect("decode value");
+        let ciborium::Value::Map(fields) = value else {
+            panic!("handshake.response must encode as a CBOR map");
+        };
+        let size = fields
+            .iter()
+            .find(|(k, _)| k == &ciborium::Value::Text("window-size".into()))
+            .map(|(_, v)| v.clone())
+            .expect("Some の window-size は wire に出る");
+        assert_eq!(
+            size,
+            ciborium::Value::Map(vec![
+                (
+                    ciborium::Value::Text("rows".into()),
+                    ciborium::Value::Integer(24.into())
+                ),
+                (
+                    ciborium::Value::Text("cols".into()),
+                    ciborium::Value::Integer(80.into())
+                ),
+            ])
+        );
     }
 
     #[test]
@@ -441,6 +547,74 @@ mod tests {
             rows: 50,
         });
         assert_eq!(roundtrip(&msg), msg);
+    }
+
+    /// `resize.notify` は kind + cols + rows だけの map (DR-0044)。`resize` と同じ
+    /// field 名なので、受ける側は送る側の `resize` と同じ形で読める。
+    #[test]
+    fn resize_notify_roundtrip_and_wire_shape() {
+        let msg = ControlMessage::ResizeNotify(ResizeNotify {
+            cols: 132,
+            rows: 50,
+        });
+        assert_eq!(roundtrip(&msg), msg);
+
+        let value: ciborium::Value =
+            ciborium::from_reader(msg.encode_to_vec().expect("encode").as_slice()).expect("decode");
+        assert_eq!(
+            value,
+            ciborium::Value::Map(vec![
+                (
+                    ciborium::Value::Text("kind".into()),
+                    ciborium::Value::Text("resize.notify".into())
+                ),
+                (
+                    ciborium::Value::Text("cols".into()),
+                    ciborium::Value::Integer(132.into())
+                ),
+                (
+                    ciborium::Value::Text("rows".into()),
+                    ciborium::Value::Integer(50.into())
+                ),
+            ])
+        );
+    }
+
+    /// 応答を 1 つ待つ client (status / lock / screen dump 等の one-shot) は、待ちの途中に
+    /// 届いた通知を読み飛ばして応答を待ち続ける。`resize.notify` は leader の resize の
+    /// たびに cap を持つ全 client へ配られるので、ここに入っていないと、one-shot の
+    /// client が resize と重なった時に「想定外の応答」で失敗する。応答そのもの
+    /// (status.response 等) は通知に入れない。
+    #[test]
+    fn unsolicited_notifications_cover_broadcasts_but_not_responses() {
+        let notifications = [
+            ControlMessage::ModeChange(ModeChange {
+                session_mode: SessionMode::Rw,
+                lock_holder: None,
+                client_mode: None,
+            }),
+            ControlMessage::LeaderNotify(LeaderNotify { client_id: None }),
+            ControlMessage::ResizeNotify(ResizeNotify { cols: 80, rows: 24 }),
+            ControlMessage::SessionChildStoppedNotify(SessionChildStoppedNotify {
+                pid: 1,
+                signal: None,
+            }),
+            ControlMessage::UpgradeAck(UpgradeAck {}),
+        ];
+        for msg in &notifications {
+            assert!(msg.is_unsolicited_notification(), "{msg:?}");
+        }
+        let responses = [
+            ControlMessage::StatusQuery(StatusQuery {}),
+            ControlMessage::Resize(Resize { cols: 80, rows: 24 }),
+            ControlMessage::SessionExitNotify(SessionExitNotify {
+                exit_status: 0,
+                signal: None,
+            }),
+        ];
+        for msg in &responses {
+            assert!(!msg.is_unsolicited_notification(), "{msg:?}");
+        }
     }
 
     #[test]
@@ -564,7 +738,7 @@ mod tests {
             ],
             scrollback_bytes: 65536,
             lock_holder: None,
-            cwd: "/Users/kawaz/work".into(),
+            cwd: "/home/alice/work".into(),
             argv: vec!["bash".into(), "-l".into()],
             on_child_suspend: Some(OnChildSuspendPolicy::AutoResume),
             daemon_version: "0.6.4".into(),
@@ -662,7 +836,7 @@ mod tests {
         assert_eq!(roundtrip(&msg), msg);
     }
 
-    /// `detach.ack` (= daemon → client、DR-0020 §4 / Fable Minor3) が roundtrip する。
+    /// `detach.ack` (= daemon → client、DR-0020 §4) が roundtrip する。
     #[test]
     fn detach_ack_roundtrip() {
         for count in [0u64, 1, 3] {
@@ -1001,7 +1175,7 @@ mod tests {
     }
 
     // ──────────────────────────────────────────────────────────────────────
-    // R4-H8: token を含む payload の Debug 出力が raw token を含まないこと。
+    // token を含む payload の Debug 出力が raw token を含まないこと。
     //
     // ログ・panic message 等で secret token が漏洩しないよう、`Debug` は
     // 手書き impl で token を `<redacted>` に置換する。本テスト群は raw token
@@ -1083,7 +1257,7 @@ mod tests {
     }
 
     // ──────────────────────────────────────────────────────────────────────
-    // R5-AUD-C1: CBOR decode の再帰深度制限。
+    // CBOR decode の再帰深度制限。
     //
     // 認証 (= handshake token 検証) より前に呼ばれる `decode_from` 経路で、
     // 深くネストした CBOR を送られると、ciborium の default (256) や無制限

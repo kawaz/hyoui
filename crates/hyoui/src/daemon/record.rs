@@ -179,7 +179,7 @@ pub enum LifecycleEvent {
     },
     /// daemon 側終了条件 (= `--until` match / `--timeout` / `--idle-timeout`)、または
     /// daemon process への外部 SIGTERM / SIGINT が発火し、子 process group へ SIGTERM を
-    /// 送って session を畳む瞬間 (DR-0019 §4 + issue 2026-06-11 優先3 graceful shutdown)。
+    /// 送って session を畳む瞬間 (DR-0019 §4、SIGTERM / SIGINT は graceful shutdown)。
     ///
     /// `reason` は発火理由 ("until" / "timeout" / "idle-timeout" / "sigterm" / "sigint")。
     /// 発火後は通常の child exit 経路 (= finalize escalation → `SessionExitNotify`) に合流する。
@@ -1156,7 +1156,7 @@ fn encode_lifecycle(seq: u32, ev: &LifecycleEvent) -> serde_json::Value {
 
 // === path validation + file open ===
 
-/// output path を検証する (DR-0016 §9 + REVIEW-BACKLOG R5-C2 系の防御強化)。
+/// output path を検証する (DR-0016 §9、path traversal 系の防御強化)。
 ///
 /// 検証順:
 /// 1. absolute であること
@@ -1716,7 +1716,7 @@ mod tests {
         assert_eq!(v["unwritten_bytes"], hex::encode("unwritten_tail_bytes"));
     }
 
-    /// Minor 1: until / timeout / idle-timeout の各終了条件が
+    /// until / timeout / idle-timeout の各終了条件が
     /// `session-terminated-by-condition` event として reason 付きで jsonl 化される
     /// (= record.rs の doc が謳う 3 種の reason、特に until 経路が emit されること)。
     #[test]

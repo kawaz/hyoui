@@ -126,7 +126,7 @@ pub fn spawn_detached_daemon_and_wait_ready(
     // この fd が継承されている前提で読み書きする (POSIX 標準挙動)。
     let wr_raw = wr.into_raw_fd();
 
-    // DR-0015 Task #N (2026-05-29 kawaz 指示、完全形): 旧 `__daemonize-run` hidden
+    // DR-0015 (2026-05-29 kawaz 指示): 旧 `__daemonize-run` hidden
     // subcommand + `--cols/--rows/--socket/--session/--ready-fd/--scrollback-rows/
     // --debug-dump/--until` 全 internal arg を **env 1 つにシリアライズ**して渡す。
     // ps からは `hyoui run --detached -- cmd args...` の最終形 (= user-facing と同じ)。
@@ -317,7 +317,7 @@ fn read_ready_with_timeout(
     }
 }
 
-/// DR-0015 Task #N (= kawaz 指示 2026-05-29): daemon 子 process に init 情報を
+/// DR-0015 (= kawaz 指示 2026-05-29): daemon 子 process に init 情報を
 /// env で渡すための JSON schema。
 ///
 /// 独自 format (= `key=val|key=val`) は escape rule 不在 + path に `|` 含む edge
@@ -432,7 +432,7 @@ fn parse_child_suspend(s: Option<&str>) -> hyoui::daemon::ChildSuspendPolicy {
 
 /// daemon 子 process の本体 (= env `HYOUI_DAEMONIZE_INIT` で JSON init を受け取る)。
 ///
-/// DR-0015 Task #N (2026-05-29 kawaz 指示、env JSON):
+/// DR-0015 (2026-05-29 kawaz 指示、env JSON):
 /// - 旧 `__daemonize-run` hidden subcommand 廃止
 /// - 旧 `--socket=PATH --session=ID --cols=N --rows=N --ready-fd=N --until=... --
 ///   scrollback-rows=N --debug-dump=...` の internal arg 全廃
@@ -618,7 +618,7 @@ pub fn run_daemon_child() -> ExitCode {
     dcfg.cwd = Some(invoked_cwd);
     dcfg.cols = cols;
     dcfg.rows = rows;
-    // Round2 #2: HYOUI_LOCK_TOKEN env を daemon 側の expected_token に伝搬。
+    // HYOUI_LOCK_TOKEN env を daemon 側の expected_token に伝搬。
     // detached daemon child は親 process から env を受け継ぐ。
     if let Ok(token) = std::env::var("HYOUI_LOCK_TOKEN")
         && !token.is_empty()
@@ -630,7 +630,7 @@ pub fn run_daemon_child() -> ExitCode {
     // 経由で lock token を読めて認証境界を越えてしまう (= lock holder になりすませる)。
     // daemon の expected_token として取り込んだ後は子に漏らさない。
     hyoui::sys::env::remove_var_at_startup("HYOUI_LOCK_TOKEN");
-    // R5-FB1: --until pattern を daemon に配線。
+    // --until pattern を daemon に配線。
     if let Some(needle) = until
         && !needle.is_empty()
     {

@@ -1,5 +1,7 @@
-// hyoui web — 複数タブで 1 本の access を共有しながら refresh する
-// (DR-0036 決定 5、reference `auth-patterns/multi-tab-token-refresh`)。
+// hyoui web — 複数タブで 1 本の access を共有しながら refresh する (DR-0036 決定 5)。
+// 手順 (排他ロックの中でだけ refresh する、ロックを取ったら先に他のタブへ尋ねる、
+// sub が分かる前は endpoint だけの名前で待つ、など) の出どころ:
+// https://github.com/kawaz/claude-rules-personal/blob/main/reference/auth-patterns/multi-tab-token-refresh.md
 //
 // ## なぜ協調が要るか
 //
@@ -16,7 +18,8 @@
 //
 // DOM も fetch も `navigator` も直接触らない。**依存は全部引数で受ける** —
 // ブラウザでは実物 (`navigator.locks` / `BroadcastChannel` / `Date.now` / `setTimeout`) を、test では
-// fake を渡す。7 性質 (reference) を test で固定できる形にするためである。
+// fake を渡す。手順が守る性質 (2 タブの access が同時に切れても refresh は 1 回、
+// 期限切れの値は配らない、など) を test で固定できる形にするためである。
 //
 // ## 永続化しない
 //
@@ -55,7 +58,7 @@
 
     // **ロック名には sub を含める。** 1 つの endpoint が複数の人を持ちうるので、
     // sub を含まない固定名にすると無関係なタブ同士が待ち合う。sub が分かる前は
-    // endpoint だけの名前で待ち、確定した時点で張り替える (reference 手順 5)。
+    // endpoint だけの名前で待ち、確定した時点で張り替える。
     function lockName() {
       return sub === null
         ? `hyoui.auth.refresh:${endpoint}`
@@ -64,12 +67,12 @@
 
     // **channel は endpoint 単位で 1 本にする。**
     //
-    // Design rationale: reference は channel も sub で張り替えると書くが、それだと
+    // Design rationale: 出どころの手順は channel も sub で張り替えると書くが、それだと
     // **開いたばかりのタブ (= まだ sub を知らない) が、sub を知っているタブに
     // 届かない** — 名前が違うので ask も offer も相手に出ない。問い合わせで既に
-    // 立っている値を受け取る (reference 手順 3 / 性質 4) はこの経路が要るので、
+    // 立っている値を受け取るにはこの経路が要るので、
     // 待ち合わせ場所は endpoint 単位にして、**誰の値かは message の `sub` で
-    // 判定する** (reference が「配るメッセージには sub を載せる」と書くのは、
+    // 判定する** (出どころの手順が「配るメッセージには sub を載せる」と書くのは、
     // 名前から読めない相手が居るからである)。
     //
     // sub による分離は落ちない: 自分の sub が確定している側は他人の offer を捨て、
@@ -98,7 +101,7 @@
         if (!message || typeof message !== 'object') return;
         if (message.kind === 'ask') {
           // 期限内の値を持っていれば答える。持っていなければ黙る (= 答えが無い
-          // ことは「誰も持っていない」と区別しない、reference 手順 3)。
+          // ことは「誰も持っていない」と区別しない)。
           if (isLive(standing)) offer(standing);
           return;
         }
@@ -107,7 +110,7 @@
           // 相手の sub を name から読めないので、message に載った sub で判定する。
           if (sub !== null && message.sub !== sub) return;
           const offered = { value: message.accessToken, expiresAtMs: message.expiresAtMs };
-          // **期限切れの値は受けた側も使わない** (reference の性質)。
+          // **期限切れの値は受けた側も使わない**。
           if (!isLive(offered)) return;
           if (sub === null && typeof message.sub === 'string') sub = message.sub;
           adopt(offered);
@@ -161,11 +164,11 @@
 
     // **refresh は排他ロックの中でだけ行う。** ロックを取ったら、まず「持って
     // いる?」と尋ねる — ロックと message は別々の queue で渡るので、前のタブが
-    // 配ったものがロックを取った時点で届いているとは限らない (reference 手順 3)。
+    // 配ったものがロックを取った時点で届いているとは限らない。
     async function refreshUnderLock() {
       if (!locks || typeof locks.request !== 'function') {
         // **ロックが無い環境では各タブが自分で refresh する。** 協調はこの挙動を
-        // 改善するものであって、成立の前提ではない (reference 手順 6)。
+        // 改善するものであって、成立の前提ではない。
         return refreshNow();
       }
       return locks.request(lockName(), async () => {
@@ -217,7 +220,7 @@
         if (access) offer(access);
         return access;
       },
-      /** sub が確定したらロック名と channel を張り替える (reference 手順 5)。 */
+      /** sub が確定したらロック名を張り替える (channel は endpoint 単位で変わらない)。 */
       setSub,
       /** 今の sub。 */
       sub() {

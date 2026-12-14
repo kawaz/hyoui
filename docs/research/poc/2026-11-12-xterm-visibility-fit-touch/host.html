@@ -1,0 +1,29 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>iframe host</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #333; }
+  #pane { width: 900px; height: 600px; border: 1px solid #888; overflow: hidden; }
+  #pane iframe { display: block; width: 100%; height: 100%; border: 0; }
+</style></head>
+<body>
+<div id="pane"><iframe id="f"></iframe></div>
+<script>
+  // ccmsg webui の TerminalFrame を模した枠。隠し方を外から切り替える。
+  const f = document.getElementById('f');
+  const pane = document.getElementById('pane');
+  const q = new URLSearchParams(location.search);
+  // ?initial=display|zero で「隠れた状態で読み込む」(= 背面タブで開いた / 隠れた枠に置いた) を作る
+  if (q.get('initial') === 'display') f.style.display = 'none';
+  if (q.get('fill') === '1') { pane.style.width = '100vw'; pane.style.height = '100vh'; pane.style.border = '0'; }
+  if (q.get('initial') === 'zero') { pane.style.width = '0px'; pane.style.height = '0px'; }
+  f.src = q.get('src');
+  window.hideIframe = (how) => {
+    if (how === 'display') f.style.display = 'none';
+    else if (how === 'pane-display') pane.style.display = 'none';
+    else if (how === 'zero') { pane.style.width = '0px'; pane.style.height = '0px'; }
+    else if (how === 'visibility') f.style.visibility = 'hidden';
+  };
+  window.showIframe = () => { f.style.display = ''; pane.style.display = ''; f.style.visibility = ''; };
+  window.setPane = (w, h) => { pane.style.width = w + 'px'; pane.style.height = h + 'px'; };
+</script>
+</body></html>

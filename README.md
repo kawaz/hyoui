@@ -10,12 +10,6 @@
 REPLs, and TUIs **from the outside** via CLI. A transparent PTY wrapper with no
 prefix keys and no in-band escape.
 
-<!-- TODO(R5-H15): asciinema cast / GIF goes here -->
-<!-- See docs/issue/2026-05-27-readme-asciinema-cast.md for the recording/placement plan -->
-<!--
-[![asciicast](https://asciinema.org/a/PLACEHOLDER.svg)](https://asciinema.org/a/PLACEHOLDER)
--->
-
 hyoui launches an arbitrary command inside a PTY, stays completely transparent
 toward the child, and instead offers a **foothold from the outside** to observe,
 inject input, and drive the process from CLI / scripts.
@@ -48,7 +42,8 @@ tmux or zellij. hyoui is designed to **run inside** them.
 another process you can `hyoui attach` / `hyoui list` / `hyoui kill` to control
 the session. The child sees nothing unusual: no in-band escape, no prefix key,
 no rewriting of input/output. Control happens **out of band** through CLI
-subcommands (and a future HTTP gateway).
+subcommands (and the web gateway `hyoui web`, which serves an HTTP API and a
+browser UI).
 
 Primary use cases:
 
@@ -74,6 +69,8 @@ Primary use cases:
 
 Binaries are published for Linux x86_64 / aarch64 and macOS Intel / Apple Silicon.
 
+The macOS binaries are signed with an Apple Developer ID certificate with the hardened runtime enabled and no entitlements, and are notarized by Apple. `codesign -dvv "$(command -v hyoui)"` shows `flags=0x10000(runtime)`, `Authority=Developer ID Application: ZunSystem Inc. (3QMEVK549R)`, and `TeamIdentifier=3QMEVK549R`.
+
 ### Cargo
 
 ```bash
@@ -98,7 +95,7 @@ brew install kawaz/tap/hyoui
 > The formula is auto-published to [`kawaz/homebrew-tap`](https://github.com/kawaz/homebrew-tap)
 > on each release by `release.yml`.
 
-Supported platforms: Linux / macOS (Rust 1.88+, PTY and Unix sockets — Windows
+Supported platforms: Linux / macOS (Rust 1.89+, PTY and Unix sockets — Windows
 is not supported).
 
 ## Quickstart
@@ -193,7 +190,7 @@ hyoui attach "$SID"                      # no need to read the id back from stdo
 - Sockets live at `<state root>/sessions/<id>.sock`. The state root (the "face") is `HYOUI_STATE_DIR`, else `$XDG_STATE_HOME/hyoui` (only when absolute), else `$HOME/.local/state/hyoui`. To keep a separate face, set only `HYOUI_STATE_DIR` in that face's `.envrc`. Sessions of another face are not visible
 - The only variable hyoui adds to the child is `HYOUI_SESSION_ID` (the face variable `HYOUI_STATE_DIR` is passed on, `--login` included)
 - `run --tag key=value` tags a session (repeatable), and `list --tag key=value` (exact) / `list --tag key` (key present) filters; repeated filters are ANDed
-- `--namespace` / `--all-namespaces` are accepted and ignored until 2026-11 (with one notice line on stderr)
+- `--namespace` / `--all-namespaces` are still accepted and ignored (with one notice line on stderr); this acceptance will be removed in a later release
 
 ### Main subcommands
 
@@ -214,6 +211,7 @@ hyoui attach "$SID"                      # no need to read the id back from stdo
 | `hyoui record start\|stop\|list <session>` | Persist the tty I/O timeline (jsonl / raw). **⚠ stdin redaction is not yet wired** |
 | `hyoui tail <session>` | Raw byte stream (logging / grep / asciinema preprocessing) |
 | `hyoui config path\|show` | Print the config file path, or the effective configuration as TOML |
+| `hyoui web daemon\|service\|passkey\|session ...` | Run and manage the web gateway (HTTP API and browser UI; see [MANUAL](./docs/MANUAL.md)) |
 
 > **self-session (DR-0020)**: child processes under `hyoui run -- cmd` always get
 > `HYOUI_SESSION_ID` injected. Session-taking subcommands (status / set / wait /
@@ -262,7 +260,7 @@ intended composition.
 | Wait against the current visible state | **first-class** (state-based `wait`) | no | no | `expect()` (child PTY stream regex) | no | no |
 | Structured snapshot / dump | **first-class** (`screen dump` / `screen snapshot`) | no | no | no | no | no |
 | Record / replay | **record shipped** (`record start/stop/list`, jsonl/raw timeline); replay planned | no | no | no | no | core feature |
-| HTTP / browser gateway | planned (= `kawaz/hyoui-serve`) | no | no | no | core feature | replay only |
+| HTTP / browser gateway | **shipped** (`hyoui web`: HTTP API, browser UI, passkey sign-in) | no | no | no | core feature | replay only |
 | Daemon lifecycle | starts with `run`, exits with the child | session manager | long-lived server | dies with the child | server | N/A |
 
 In short: hyoui's unique position is **a 1-daemon-1-session transparent PTY
@@ -291,7 +289,7 @@ with it, and from the outside becomes a control handle
 
 The original goal — freeing `claude` from the TUI — is met: TTY separation, stable detach/attach, a web UI, and embed mode all landed. hyoui's main use today is as the session runtime for [ccmsg](https://github.com/kawaz/claude-ccmsg) (inter-session messaging for Claude Code): ccmsg's launcher starts sessions with `hyoui run --detached -- claude …`, `hyoui input` is the message delivery path, and embed mode is what ccmsg's web UI renders. Improving hyoui as a standalone CLI is low priority.
 
-v0.1.x = **external API stabilization phase**.
+v0.x = **external API stabilization phase**.
 
 - `run` / `attach` / `list` / `kill` + multi-attach + protocol cap
   negotiation: stable since v0.1.0
@@ -314,19 +312,14 @@ v0.1.x = **external API stabilization phase**.
 - Production use: kawaz uses it daily to drive `claude`
   (eat-your-own-dogfood), but treat business-critical use as self-test
   territory for now
-- **Production-stable target**: after the `serve` gateway (in a separate repo
-  `kawaz/hyoui-serve`) ships and the remaining work (record redaction wiring,
-  replay, observability, L2 wait, ...) lands
-
-Roadmap details: [`docs/ROADMAP.md`](./docs/ROADMAP.md).
+- **Production-stable target**: after the remaining work (record redaction
+  wiring, replay, observability, L2 wait, ...) lands
 
 ## Documentation
 
 - [`docs/DESIGN.md`](./docs/DESIGN.md) — Current implementation (domain + architecture)
 - [`docs/MANUAL.md`](./docs/MANUAL.md) — End-user recipe book
-- [`docs/ROADMAP.md`](./docs/ROADMAP.md) — Future work
 - [`docs/decisions/INDEX.md`](./docs/decisions/INDEX.md) — Decision Records (DR)
-- [`docs/journal/`](./docs/journal/) — Development journal
 - [`docs/findings/`](./docs/findings/) — PoC findings
 
 ## Questions / Issues

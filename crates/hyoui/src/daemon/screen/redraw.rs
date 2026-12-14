@@ -24,8 +24,7 @@ use super::state::ScreenState;
 ///
 /// 子が 1 byte も出力していない初期状態 (= alt screen OFF + cursor (0,0) + 全 cell
 /// empty) なら空の `Vec` を返す。これは attach 直後に外側 shell の画面 history が
-/// `?1049l` + `\x1b[H\x1b[J` で clear されてしまう UX bug を防ぐため
-/// (= `docs/issue/2026-05-29-bug-attach-initial-clear-on-empty-session.md`)。
+/// `?1049l` + `\x1b[H\x1b[J` で clear されてしまう UX bug を防ぐため。
 pub(crate) fn build_attach_redraw(state: &ScreenState) -> Vec<u8> {
     if state.visible_state_is_pristine() {
         return Vec::new();
@@ -87,8 +86,7 @@ mod tests {
     }
 
     /// 子が 1 byte も出力していない pristine state では redraw が空 Vec を返す。
-    /// これで attach 直後に外側 shell の画面 history が clear されるのを防ぐ
-    /// (= issue 2026-05-29-bug-attach-initial-clear-on-empty-session.md)。
+    /// これで attach 直後に外側 shell の画面 history が clear されるのを防ぐ。
     #[test]
     fn redraw_is_empty_for_pristine_state() {
         let s = ScreenState::new(24, 80, 100);

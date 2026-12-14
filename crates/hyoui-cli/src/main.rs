@@ -43,8 +43,7 @@ mod web_passkey;
 mod web_service;
 
 /// `hyoui attach` / `hyoui run` が daemon との接続を予期せず失った
-/// (= `RunOutcome::ConnectionLost`、daemon 消滅の疑い) ときの exit code
-/// (issue 2026-06-11 優先1)。
+/// (= `RunOutcome::ConnectionLost`、daemon 消滅の疑い) ときの exit code。
 ///
 /// Design rationale: 子 PTY の exit code (= 0..=255、signal 死は 128+signum、
 /// よく見る 130/137/143) や hyoui の既存自己エラー慣習 (1=一般 / 2=usage・parse /
@@ -163,7 +162,7 @@ fn open_debug_dump(path: &str, role: &str) -> Option<std::fs::File> {
     }
 }
 
-/// R5-FB4: socket connect の短時間 retry。
+/// socket connect の短時間 retry。
 ///
 /// `hyoui run --detached -- <cmd> &` の直後に `hyoui wait <session>` を叩く
 /// pattern で、daemon の listener bind が間に合わずに ENOENT で即 fail する
@@ -215,8 +214,8 @@ fn connect_with_retry(
 
 /// `connect 失敗` 系の error メッセージに next-action hint を足す共通 helper。
 ///
-/// R4-H2: 旧版は `hyoui: attach: connect 失敗: <io error>` だけで止まっていて
-/// 「次に何をすればいいか」が分からなかった (= 新規ユーザがハマる)。
+/// `hyoui: attach: connect 失敗: <io error>` だけでは「次に何をすればいいか」が
+/// 分からない (= 新規ユーザがハマる)。
 ///
 /// `socket_path` を渡すと `(socket: <path>)` を表示し、socket が存在しない場合は
 /// `hyoui list` で確認するよう促す。
@@ -349,7 +348,7 @@ fn main() -> ExitCode {
     // Skip argv[0]: parse_args expects the trailing arguments only.
     let argv: Vec<String> = std::env::args().skip(1).collect();
 
-    // DR-0015 Task #N (2026-05-29 kawaz 指示): daemon 子 process は **env で識別**する
+    // DR-0015 (2026-05-29 kawaz 指示): daemon 子 process は **env で識別**する
     // (= 旧 `__daemonize-run` hidden subcommand 廃止)。`ps` から見ると通常の
     // `hyoui run --detached --socket=... --session=... -- cmd` に見える形に。
     //
@@ -905,7 +904,7 @@ fn attach_command(cfg: AttachConfig) -> ExitCode {
 
     let sock = if let Some(p) = cfg.socket.clone() {
         let p = std::path::PathBuf::from(p);
-        // DR-0020 §3 (codex review 2026-06-12): `--socket` 明示経路でも self-attach
+        // DR-0020 §3: `--socket` 明示経路でも self-attach
         // ガードを効かせる (= sid 経路だけだと `--socket=<自分の sock>` で迂回できた)。
         // $HYOUI_SESSION_ID が指す自セッションの socket path と canonical 比較する。
         if socket_path_is_self(&p) {
@@ -1019,13 +1018,13 @@ fn attach_command(cfg: AttachConfig) -> ExitCode {
             .map(|s| (*s).to_string())
             .collect(),
         token,
-        // CLI-Q1 裁定 (2026-07-29): `attach --exclusive` / `--detach-others` は
+        // kawaz 裁定 (2026-07-29): `attach --exclusive` / `--detach-others` は
         // parse 段で拒否するため、attach 経路からは常に false で handshake する。
         exclusive: false,
         detach_others: false,
     };
 
-    // R5-FB4: socket 不存在系 errno は短時間 retry (= 別 process の daemon が
+    // socket 不存在系 errno は短時間 retry (= 別 process の daemon が
     // listen するまでの window 対策)。詳細は `connect_with_retry` doc を参照。
     let mut conn = match connect_with_retry(&sock, opts) {
         Ok(c) => c,
@@ -1060,7 +1059,7 @@ fn attach_command(cfg: AttachConfig) -> ExitCode {
     // ヒントは外側端末の scrollback に残り、attach 後の redraw (= 全画面クリア) で
     // 消されない。raw 前の stderr 出力が detach key を取りこぼす旧回帰は、root cause
     // (= `enter_raw` の TCSAFLUSH が cooked 窓の入力 queue を破棄していた) を
-    // TCSANOW で解消済み (Fable review M4、`sys/tty.rs` の regression test 参照)。
+    // TCSANOW で解消済み (`sys/tty.rs` の regression test 参照)。
     //
     // 文言は Ctrl+Z ガードの設定を反映する (= guard off なら detach 手段が無いので
     // 嘘の脱出方法を教えず peek だけ案内する、DR-0029 §2)。単発 Ctrl+Z が何をするかは
@@ -1157,7 +1156,7 @@ fn attach_command(cfg: AttachConfig) -> ExitCode {
     // signal thread の起動に成功したか。失敗時は winch notify pipe の write 端が
     // この match 内で drop され、read 端 (= winch_source) だけが残る。その read 端を
     // conn に注入すると、誰も write しない pipe を run loop が poll し、Linux では
-    // POLLHUP が revents に立ち続けて busy loop になる (= codex 指摘)。なので失敗時は
+    // POLLHUP が revents に立ち続けて busy loop になる。なので失敗時は
     // winch_source を無効化する (= 下の注入で None に倒す)。
     let mut winch_enabled = false;
     let signal_thread = if let Some(guard) = raw_guard.as_ref() {
@@ -1180,7 +1179,7 @@ fn attach_command(cfg: AttachConfig) -> ExitCode {
     };
 
     // 外側 stdout が raw mode の tty かを `run` に伝える (= detach 時の安全側 reset と
-    // 子停止の通知行を出すかの判定に使う、issue 2026-07-24 H4 / DR-0029 §1)。入力端末を raw に
+    // 子停止の通知行を出すかの判定に使う、DR-0029 §1)。入力端末を raw に
     // できても stdout が tty でなければ (= `hyoui attach S </dev/null | consumer`) 偽にする。
     // 入力端末は stdin が tty でない時に制御端末から取るので (DR-0042 決定 4)、raw_guard の
     // 有無だけでは stdout が端末かを表さない。escape と通知行を pipe に混ぜない。
@@ -1246,7 +1245,7 @@ fn attach_command(cfg: AttachConfig) -> ExitCode {
         // daemon 配下に残る。スクリプトから見ても「意図通り離れた」なので exit 0。
         // Ctrl+Z 単発は suspend (= 接続維持) なのでここには来ない (DR-0029 §2)。
         Ok(RunOutcome::Detached) => ExitCode::SUCCESS,
-        // issue 2026-06-11 優先1: 予期しない接続喪失 (= daemon 消滅の疑い) は非 0 で
+        // 予期しない接続喪失 (= daemon 消滅の疑い) は非 0 で
         // 終わり、stderr に 1 行出す。旧実装はこれを exit 0 にしていたため、スクリプト
         // から「子が exit 0 で正常終了した」と「daemon が落ちて attach が切れた」を
         // 区別できなかった。
@@ -1296,7 +1295,7 @@ fn attach_command(cfg: AttachConfig) -> ExitCode {
     exit_code
 }
 
-/// R5-H3: socket liveness probe (= daemon が応答するか確認)。
+/// socket liveness probe (= daemon が応答するか確認)。
 ///
 /// daemon が panic / SIGKILL で異常終了すると `UnixSock::drop` が走らず
 /// socket file が残留する (= stale socket)。socket file の存在だけで live と
@@ -1320,7 +1319,7 @@ fn probe_socket_liveness(path: &std::path::Path) -> bool {
     hyoui::sys::socket::connect(path).is_ok()
 }
 
-/// `hyoui list` の主要ロジック (R5-H3 対応)。
+/// `hyoui list` の主要ロジック。
 ///
 /// socket dir 候補を全部 scan し、`*.sock` ファイルを 1 行ずつ出力する。
 /// 各 socket に問い合わせ、live / stopped / no-response / error を出す。
@@ -1343,8 +1342,7 @@ fn list_command(cfg: ListConfig) -> ExitCode {
 /// `hyoui list` で 1 session を表す internal 構造体。
 ///
 /// mtime 順 sort のために `started_unix_ms` を保持する。`hyoui attach --index=N`
-/// (= [`docs/issue/2026-05-30-feature-attach-index-shortcut.md`]) も本順序を前提に
-/// 「1=最古 / -1=最新」と解釈する。
+/// も本順序を前提に「1=最古 / -1=最新」と解釈する。
 struct ListEntry {
     session: String,
     socket_path: std::path::PathBuf,
@@ -1568,9 +1566,9 @@ fn enrich_entries_with_status(entries: &mut [ListEntry]) {
 ///
 /// rule:
 /// - `<...>/repos/<host>/<owner>/<repo>/<sub...>` を含む path は `<owner>/<repo>/<sub...>`
-///   に短縮 (= `git-repo-management.md` の規約に沿った形)
+///   に短縮 (= リポを `repos/<host>/<owner>/<repo>` の階層に置く配置の形)
 /// - host は `github.com` 限定ではなく汎用に効かせる (= `bitbucket.org` 等の他 host も
-///   同じ階層構造で運用する想定、`identifiers-*.md` 規約のサニタイズと衝突しない)
+///   同じ階層構造で置く想定)
 /// - rule 不一致なら `$HOME` 前カット (= `~/foo` 形式) のみ適用、それ以外は無変更
 fn shorten_cwd(cwd: &str) -> String {
     if let Some((_, rest)) = cwd.split_once("/repos/") {
@@ -1621,10 +1619,10 @@ fn fmt_argv(argv: &[String]) -> String {
 /// Plain format (= 固定長 column) で `entries` を stdout に出力する。
 ///
 /// header: `SESSION (20ch) STATUS (7ch) DUR (10ch) CLIENTS (8ch) CWD (32ch) ARGV (残り)`。
-/// SOCKET 列は plain には出さない (= kawaz の「socket 名だけ出されても分からん」要件、
+/// SOCKET 列は plain には出さない (= socket 名だけを見せても利用者には何の session か分からない、
 /// 機械可読が要るなら `--format=jsonl` を使う)。entries 0 件なら header も出さない。
 ///
-/// **設計判断 (kawaz 指摘 #2 対応)**: live entry は cwd / argv / clients を **必ず**
+/// **設計判断**: live entry は cwd / argv / clients を **必ず**
 /// concrete value で出す。無応答の場合は daemon PID を表示する。
 ///
 /// SESSION 列は UUID (36 文字) を省略せずに出す (= id はコピペで渡す前提、DR-0041
@@ -1666,7 +1664,7 @@ fn print_list_plain(entries: &[ListEntry]) {
                     .unwrap_or_else(|| "-".to_string());
                 // DR-0019 Update: SUSPEND 列 (= on-child-suspend policy)。
                 // None (= field を送らない旧 daemon) は `-` (unknown) に倒す —
-                // 既定値 notify を断定表示すると実際と逆の値を出しうる (M3)。
+                // 既定値 notify を断定表示すると実際と逆の値を出しうる。
                 let suspend = on_child_suspend.map(|p| p.as_str()).unwrap_or("-");
                 // DR-0019 Update: VERSION 列。空 (= 旧 daemon) なら `-`。
                 let ver = if daemon_version.is_empty() {
@@ -1712,7 +1710,7 @@ fn print_list_plain(entries: &[ListEntry]) {
 /// 1 session = 1 行の JSON object。field: `session` / `status` / `started_unix_ms` /
 /// `dur_ms` / `socket` / `cwd` / `argv` / `clients`。
 ///
-/// **設計判断 (kawaz 指摘 #2 対応)**: live entry の `cwd` / `argv` / `clients` は **必ず**
+/// **設計判断**: live entry の `cwd` / `argv` / `clients` は **必ず**
 /// concrete value (= null にならない、required field)。無応答 entry は 3 fields とも null。
 fn print_list_jsonl(entries: &[ListEntry]) {
     for e in entries {
@@ -1910,8 +1908,8 @@ fn kill_command_single(cfg: KillConfig) -> ExitCode {
     };
 
     let opts = AttachOptions {
-        // kill は daemon 側 `handle_kill` で `ensure_rw_mode` 必須 (= Round2 #6 で
-        // 厳格化、`!Ro` → `Rw` のみに)。Ro で attach すると daemon が黙って
+        // kill は daemon 側 `handle_kill` で `ensure_rw_mode` 必須 (= `Ro` 以外
+        // ではなく `Rw` だけを通す)。Ro で attach すると daemon が黙って
         // ErrorMessage 返して session terminate しない (= 旧実装の regression、
         // 「送信完了」表示で exit 0 してた致命 bug)。
         mode: Mode::Rw,
@@ -1928,11 +1926,11 @@ fn kill_command_single(cfg: KillConfig) -> ExitCode {
         // 操作なので、他 client を蹴る必然性がない。ここで奪取すると
         // `hyoui kill <s> --signal=CONT --no-terminate` (= 停止中の子を起こす正規手段、
         // DR-0029 §1 の画面通知が案内する操作) が **attach client を全員切断する**
-        // 副作用を持ってしまう (docs/issue/2026-07-21-sigcont-alive-child-session-vanish.md)。
+        // 副作用を持ってしまう。
         detach_others: !cfg.no_terminate,
     };
 
-    // R5-FB4: socket 不存在系 errno は短時間 retry。
+    // socket 不存在系 errno は短時間 retry。
     let mut conn = match connect_with_retry(&sock, opts) {
         Ok(c) => c,
         Err(e) => {
@@ -1963,7 +1961,7 @@ fn kill_command_single(cfg: KillConfig) -> ExitCode {
     //   SIGKILL の Kill をもう 1 発送って見届けを継続する
     //
     // daemon 側に blocking 見届けが無いので、TERM を ignore する子を `--wait` で
-    // 撃っても daemon が無限 waitpid で孤児化しない (= 2026-06-11 の孤児 daemon の
+    // 撃っても daemon が無限 waitpid で孤児化しない (= 孤児 daemon の
     // 根源対策)。protocol 変更も不要 (= 既存 Kill{wait:false} + SessionExitNotify
     // の組合せだけで成立)。
     let kill = hyoui::protocol::messages::Kill {
@@ -2374,7 +2372,7 @@ fn attach_target_is_self(sid: &str) -> bool {
 }
 
 /// `--socket` 明示 path が自セッションの socket を指しているかを判定する
-/// (DR-0020 §3、codex review 2026-06-12)。
+/// (DR-0020 §3)。
 ///
 /// `$HYOUI_SESSION_ID` から自セッションの socket path を解決し、与えられた path と
 /// canonical 比較する。
@@ -2400,12 +2398,6 @@ fn socket_path_is_self(p: &std::path::Path) -> bool {
     canon(p) == canon(&self_sock)
 }
 
-/// `detach [session]` subcommand (DR-0020 §4)。常に all (= 全 attach client を切断)。
-///
-/// 指定 session に一時接続して `Detach{All}` を送り、全 attach client を引き剥がす。
-/// daemon と子 PTY は影響を受けず継続する (= DR-0015 §2.3.1)。session 省略時は
-/// `$HYOUI_SESSION_ID` で自セッションに解決 (= self default 許容、TUI 脱出用途)。
-/// target 指定は持たない (= `DetachConfig` doc 参照、Fable review M1 2026-06-12)。
 /// `hyoui config path` — 解決される config ファイルのパスを stdout に 1 行出す。
 ///
 /// ファイル不在でもパスは出す (= 「どこに作ればよいか」を知るのが主用途)。
@@ -2493,6 +2485,12 @@ fn builtin_scrub_notes() -> String {
     out
 }
 
+/// `detach [session]` subcommand (DR-0020 §4)。常に all (= 全 attach client を切断)。
+///
+/// 指定 session に一時接続して `Detach{All}` を送り、全 attach client を引き剥がす。
+/// daemon と子 PTY は影響を受けず継続する (= DR-0015 §2.3.1)。session 省略時は
+/// `$HYOUI_SESSION_ID` で自セッションに解決 (= self default 許容、TUI 脱出用途)。
+/// target 指定は持たない (= `DetachConfig` doc 参照)。
 fn detach_command(cfg: hyoui::cli::DetachConfig) -> ExitCode {
     use hyoui::protocol::messages::{Detach, DetachTarget};
 
@@ -2536,7 +2534,7 @@ fn detach_command(cfg: hyoui::cli::DetachConfig) -> ExitCode {
         return ExitCode::from(1);
     }
 
-    // DR-0020 §4 / Fable Minor3: daemon は drop 実行前に DetachAck{dropped_count} を
+    // DR-0020 §4: daemon は drop 実行前に DetachAck{dropped_count} を
     // 返す (= socket buffer に乗ってから自分も drop されるので All でも読める)。
     // ack を short deadline で待って成功報告を出す。0 件でも exit 0 (= 冪等)。
     // ack が届かない場合 (= 旧 daemon / 途中切断) も要求は送信済なので成功扱い。
@@ -2815,7 +2813,7 @@ fn status_command(cfg: StatusConfig) -> ExitCode {
         mode: Mode::Ro,
         ..AttachOptions::default()
     };
-    // R5-FB4: socket 不存在系 errno は短時間 retry。
+    // socket 不存在系 errno は短時間 retry。
     let mut conn = match connect_with_retry(&sock, opts) {
         Ok(c) => c,
         Err(e) => {
@@ -3011,7 +3009,7 @@ fn print_status_plain(sr: &hyoui::protocol::messages::StatusResponse) {
     }
 }
 
-/// H5: scripting / jq 用に 1 行 JSON object で StatusResponse を出力。
+/// scripting / jq 用に 1 行 JSON object で StatusResponse を出力。
 /// 依存なしで手書き (= serde_json を入れるよりも軽い、status はフィールド限定)。
 fn print_status_json(sr: &hyoui::protocol::messages::StatusResponse) {
     use std::fmt::Write as _;
@@ -3136,7 +3134,7 @@ fn tail_command(cfg: TailConfig) -> ExitCode {
         mode: Mode::Ro,
         ..AttachOptions::default()
     };
-    // R5-FB4: socket 不存在系 errno は短時間 retry。
+    // socket 不存在系 errno は短時間 retry。
     let mut conn = match connect_with_retry(&sock, opts) {
         Ok(c) => c,
         Err(e) => {
@@ -3179,7 +3177,7 @@ fn tail_command(cfg: TailConfig) -> ExitCode {
                         let _ = stdout.flush();
                     }
                     ControlMessage::TailEnd(te) => {
-                        // H4: 終了理由を stderr に明示 (= `| tee log` 等でログから
+                        // 終了理由を stderr に明示 (= `| tee log` 等でログから
                         // どの理由で stream が止まったかを知れるようにする)。
                         // DR-0006 §11: `--since-strict` で BufferTruncated を受けたら
                         // exit 非 0 (= since 範囲が scrollback ring から evict 済)。
@@ -3244,7 +3242,7 @@ fn wait_command(cfg: WaitConfig) -> ExitCode {
         exclusive: false,
         detach_others: false,
     };
-    // R5-FB4: socket 不存在系 errno は短時間 retry。
+    // socket 不存在系 errno は短時間 retry。
     let mut conn = match connect_with_retry(&sock, opts) {
         Ok(c) => c,
         Err(e) => {
@@ -3343,7 +3341,7 @@ fn screen_dump_command(cfg: ScreenDumpConfig) -> ExitCode {
         token: std::env::var("HYOUI_LOCK_TOKEN").ok(),
         ..AttachOptions::default()
     };
-    // R5-FB4: socket 不存在系 errno は短時間 retry。
+    // socket 不存在系 errno は短時間 retry。
     let mut conn = match connect_with_retry(&sock, opts) {
         Ok(c) => c,
         Err(e) => {
@@ -3637,7 +3635,7 @@ fn write_screen_snapshot_payload(payload: &[u8], output: Option<&str>) -> ExitCo
     }
 }
 
-/// `hyoui input <session> <spec>...` subcommand (= DR-0006 §8、task #16)。
+/// `hyoui input <session> <spec>...` subcommand (= DR-0006 §8)。
 ///
 /// 各 spec を出現順に評価し、handler が返した bytes を daemon の master PTY に
 /// `raw_data` frame で流す。
@@ -3651,13 +3649,11 @@ fn write_screen_snapshot_payload(payload: &[u8], output: Option<&str>) -> ExitCo
 ///
 /// 失敗時の挙動: 最初に失敗した spec で即 abort + exit 1。後続 spec は実行しない
 /// (= partial execution は MVP scope 外、DR-0006 §8.6 の atomicity 方針と整合)。
-///
-/// **wait / wait-idle は task #17 の scope**。本 task では到達したら明示 error。
 fn input_command(cmd: InputCommand) -> ExitCode {
     // session 必須判定は `resolve_target_socket` に一元化されている (= 明示 >
     // $HYOUI_SESSION_ID > required エラー、DR-0020 §2)。ここで socket/session/index
     // 不在を先に弾くと env (= 中から実行) の self 解決経路を遮断してしまうため、
-    // 先行チェックは置かない (Fable review C1 2026-06-12)。
+    // 先行チェックは置かない。
     if cmd.specs.is_empty() {
         eprintln!("hyoui: input: spec list が空です (内部 invariant 違反)");
         return ExitCode::from(2);
@@ -3775,7 +3771,7 @@ fn input_command(cmd: InputCommand) -> ExitCode {
 // `hyoui::client::auto_lock` に移動 (= CLI + web gateway で共有)。
 
 // =============================================================================
-// lock subcommand dispatchers (DR-0006 §7、task #20)
+// lock subcommand dispatchers (DR-0006 §7)
 // =============================================================================
 
 /// `hyoui lock acquire <session>` の dispatcher (= DR-0006 §7)。
@@ -3948,7 +3944,7 @@ fn lock_acquire_command(cfg: LockAcquireConfig) -> ExitCode {
     // block phase 準備: stdin / socket / self-pipe を poll で並行監視するための
     // self-pipe を install して SIGINT/SIGTERM を捕る。
     //
-    // **token print より前に install すること** (= issue 2026-06-11): token 行は
+    // **token print より前に install すること**: token 行は
     // 「graceful release 可能になった」合図として shell / test が SIGTERM を送る
     // トリガーに使う。print 後に install する旧順序では、print〜install の窓に
     // SIGTERM が刺さると default action で process が signal 死し、lock release が
@@ -4724,7 +4720,6 @@ fn send_bytes(conn: &mut ClientConnection, bytes: Vec<u8>) -> Result<(), String>
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
     use tempfile::TempDir;
 
     fn make_0700_dir() -> TempDir {
@@ -4782,8 +4777,8 @@ mod tests {
     /// `shorten_cwd`: `repos/github.com/...` 配下は `<owner>/<repo>/<sub>` に短縮。
     #[test]
     fn shorten_cwd_strips_repos_host_prefix() {
-        let cwd = "/Users/kawaz/.local/share/repos/github.com/kawaz/hyoui/main";
-        assert_eq!(shorten_cwd(cwd), "kawaz/hyoui/main");
+        let cwd = "/Users/alice/.local/share/repos/github.com/example-org/proj/main";
+        assert_eq!(shorten_cwd(cwd), "example-org/proj/main");
     }
 
     /// `shorten_cwd`: `repos/<other-host>/...` も同じ規則で前カット。
@@ -4852,34 +4847,34 @@ mod tests {
         assert_eq!(fmt_argv(&argv), "a\\\\b");
     }
 
-    /// R5-H3: live socket (= listener が bind されている) は `probe_socket_liveness`
+    /// live socket (= listener が bind されている) は `probe_socket_liveness`
     /// で true を返す。
     #[test]
     fn probe_returns_true_for_live_socket() {
         let dir = make_0700_dir();
         let path = dir.path().join("live.sock");
-        let _listener = UnixListener::bind(&path).expect("bind");
+        let _listener = sockat::bind(&path).expect("bind");
         assert!(
             probe_socket_liveness(&path),
             "live socket should probe as alive"
         );
     }
 
-    /// R5-H3: stale socket (= file は残っているが listener が居ない) は
+    /// stale socket (= file は残っているが listener が居ない) は
     /// `probe_socket_liveness` で false を返す。`hyoui list` がこの判定で
     /// `live` / `stale` を出し分ける。
     ///
-    /// CI flaky: Linux (Ubuntu runner) + macOS の両方で偶発失敗が確認されている
-    /// (= UnixListener Drop 後 OS が短時間 connect を accept してしまう挙動の差)。
-    /// 私の DR-0015 改修と無関係な既存問題。Task 21 (test fixture 改修) で恒久対応。
-    #[ignore = "既存 flaky test、Task 21 で恒久対応"]
+    /// CI では Linux (Ubuntu runner) と macOS の両方で偶発的に失敗し、ubuntu では完走
+    /// しないまま止まったこともある。listener を drop した直後の socket に OS が connect を
+    /// 通してしまう挙動の差を疑っているが、原因は特定できていない。
+    #[ignore = "CI (Linux / macOS) で偶発的に失敗し、完走しないこともある。原因を特定できていないため、stale な socket を決定的に作れるまで走らせない"]
     #[test]
     fn list_marks_stale_socket_when_no_ping_response() {
         let dir = make_0700_dir();
         let path = dir.path().join("stale.sock");
         // listener を bind して即 drop → file は残るが accept する process がない
         {
-            let _listener = UnixListener::bind(&path).expect("bind");
+            let _listener = sockat::bind(&path).expect("bind");
             // drop here would unlink (`UnixListener::drop` doesn't unlink, but std fn doesn't either);
             // we manually keep the file by creating it separately if needed.
         }
@@ -4892,7 +4887,7 @@ mod tests {
         );
     }
 
-    /// R5-H3: 存在しない socket path は connect 失敗 → false。
+    /// 存在しない socket path は connect 失敗 → false。
     #[test]
     fn probe_returns_false_for_missing_socket() {
         let dir = make_0700_dir();
@@ -4921,7 +4916,7 @@ mod tests {
             .path()
             .join("0f8b6c1e-3d2a-4c5b-9e7f-1a2b3c4d5e6f.sock");
         {
-            let _l = UnixListener::bind(&stale_path).expect("bind stale");
+            let _l = sockat::bind(&stale_path).expect("bind stale");
         }
         assert!(stale_path.exists(), "stale socket file should exist");
         std::fs::File::create(stale_path.with_extension("lock")).expect("stale daemon lock");
@@ -4972,7 +4967,7 @@ mod tests {
         assert!(path.exists());
     }
 
-    /// R5-FB4: socket がまだ存在しない時点で connect_with_retry を呼んでも、
+    /// socket がまだ存在しない時点で connect_with_retry を呼んでも、
     /// 別 thread で daemon が立ち上がるまで retry し、成功すること。
     ///
     /// `hyoui run --detached -- <cmd> &` の直後に `hyoui wait <session>` を
@@ -5586,8 +5581,7 @@ mod tests {
     /// chunked になっている途中で次の frame (= Enter) が pipeline で届くと、
     /// daemon の serve_loop は同一 frame の完了後に次 frame を処理するため通常は
     /// 順序が保たれるが、子の TUI が ICRNL を切ったり line discipline buffer の
-    /// flush タイミングによって取りこぼされる race が報告されていた (= issue
-    /// `2026-06-16-bug-input-text-key-enter-not-sent`)。新実装は ack 待ちで client
+    /// flush タイミングによって取りこぼされる race が報告されていた。新実装は ack 待ちで client
     /// 側が確実に同期するため、本 test は「ack 機構が確実に動作する」regression
     /// guard として 30 回繰り返して全 pass を要求する。
     #[test]
@@ -6117,8 +6111,8 @@ mod tests {
     }
 
     /// input family の `wait-idle:<duration>` spec 経路 (DR-0006 §9.2)。
-    /// 静かな子に対し short idle 期間で成立することを確認 (= Phase A1 で
-    /// SequenceNo 観察により実装)。
+    /// 静かな子に対し short idle 期間で成立することを確認 (= SequenceNo の
+    /// 観察で実装)。
     #[test]
     fn input_dispatch_wait_idle_spec_succeeds_on_quiet_child() {
         use hyoui::cli::{InputCommand, InputSpec};
@@ -6172,7 +6166,7 @@ mod tests {
         let _ = daemon_handle.join();
     }
 
-    /// R5-FB4: socket が永遠に作られない場合、retry 期限切れで Err 返却。
+    /// socket が永遠に作られない場合、retry 期限切れで Err 返却。
     /// retry budget (= 約 2s) を超えたら諦めて caller に error を返す。
     #[test]
     fn connect_with_retry_gives_up_when_socket_never_appears() {
@@ -6197,7 +6191,7 @@ mod tests {
         );
     }
 
-    /// kawaz 指摘 #3: 「live daemon → status query が必ず成功する」を assert する
+    /// 「live daemon → status query が必ず成功する」を assert する
     /// integration test。旧実装は 300ms / 500ms timeout で graceful `-` 表示に
     /// 逃げる経路があり、「live なのに status 取れない」を検出できなかった。
     /// この test が pass し続ける = timeout false-positive 経路が無いこと、
@@ -6212,7 +6206,7 @@ mod tests {
 
         let mut cfg = DaemonConfig::new("live-enrich-test", sock_path.clone(), argv_vec.clone());
         // daemon が cwd を載せられるよう Some を渡す (= daemonize 経路と同じ semantics)。
-        // bug fix 2026-06-11 以降、子 PTY は exec 前に `cfg.cwd` へ chdir するため、
+        // 子 PTY は exec 前に `cfg.cwd` へ chdir するため、
         // **実在する dir** を渡す必要がある (= 存在しないと chdir 失敗で child が
         // _exit(127) し、handshake が成立しない)。`/tmp` は両 OS で実在。
         let test_cwd = std::path::PathBuf::from("/tmp");

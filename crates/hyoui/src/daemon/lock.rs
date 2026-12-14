@@ -130,7 +130,7 @@ pub(super) enum LockEvent {
     /// `newly_acquired` は state 遷移の有無を区別する: `true` = free → held の新規
     /// grant (= caller は mode.change broadcast + lock-acquired lifecycle を発火)、
     /// `false` = 同一 holder の idempotent 再取得 (= state 不変なので broadcast /
-    /// lifecycle を発火しない、既存挙動 DR-0008 R4-C9)。
+    /// lifecycle を発火しない、既存挙動)。
     Acquired {
         client_id: u64,
         token: Option<String>,
@@ -178,7 +178,7 @@ pub(super) enum DenyReason {
 pub(super) fn reduce(state: &mut LockState, msg: LockMsg) -> Vec<LockEvent> {
     match msg {
         LockMsg::Acquire { client_id, token } => {
-            // idempotency (DR-0008 R4-C9): 既に同一 client が holder なら state を
+            // idempotency: 既に同一 client が holder なら state を
             // 変えず、発行済 token をそのまま返す (= newly_acquired: false、broadcast /
             // lifecycle を伴わない)。同 state への要求は success を返す標準 idempotent
             // 挙動 (= 再取得が自分の lock に弾かれる footgun を作らない)。渡された
@@ -261,12 +261,12 @@ pub(super) fn reduce(state: &mut LockState, msg: LockMsg) -> Vec<LockEvent> {
 /// を保存):
 ///
 /// - `Acquired { newly_acquired: false }` (= idempotent 再取得) →
-///   `ClientReply(LockResponse::Acquired + 発行済 token)` のみ (broadcast なし、DR-0008 R4-C9)
+///   `ClientReply(LockResponse::Acquired + 発行済 token)` のみ (broadcast なし)
 /// - `Acquired { newly_acquired: true }` (= 新規 grant) →
 ///   `ClientReply(LockResponse::Acquired)` → `ClientBroadcast(ModeChange { Locked, holder })`
 ///   の順 (= reply が broadcast より先、既存応答順)
 /// - `Denied { HeldByOther }` (= acquire 拒否) → `ClientReply(LockResponse::Denied)`
-///   (wait queue は MVP 未実装なので wait=true でも Denied 1 frame、DR-0008 Round2 #3)
+///   (wait queue は MVP 未実装なので wait=true でも Denied 1 frame)
 /// - `Denied { NotHolderOrTokenMismatch }` (= release 拒否) →
 ///   `ClientReply(Error::LockNotHeld)` (= release の拒否応答は LockResponse でなく error frame)
 /// - `Released` (= explicit release / process-bound GC 共通) →
@@ -372,7 +372,7 @@ pub(super) fn reduce_msg(state: &mut LockState, msg: LockMsg) -> (DomainOutput, 
     (out, events)
 }
 
-/// session 全体の状態 (Phase 10)。lock domain + record registry + 子観測 state。
+/// session 全体の状態。lock domain + record registry + 子観測 state。
 ///
 /// DR-0025 Phase 1a で lock holder / token を [`LockState`] に切り出し、mutation を
 /// [`reduce`] に集約した。record_registry / child_stopped / child_suspend_policy の
@@ -511,7 +511,7 @@ impl SessionState {
 /// `/dev/urandom` から **16 byte** を `read_exact` で取り切る (= 全 128 bit
 /// 分の entropy を確実に得る)。
 ///
-/// # Errors (R5-H11)
+/// # Errors
 ///
 /// urandom の open / read が失敗した場合は [`std::io::Error`] を返す。
 /// 旧実装は `.expect()` で panic していたが、`panic = "abort"` 設定下では
@@ -603,7 +603,7 @@ pub(super) fn take_leader(clients: &mut [ClientHandle], requester_idx: usize) ->
 mod tests {
     use super::*;
 
-    /// R5-H11: `generate_lock_token_from` の正常 path (= 16 byte 供給) では
+    /// `generate_lock_token_from` の正常 path (= 16 byte 供給) では
     /// 32-char hex string を返す。
     #[test]
     fn generate_lock_token_from_returns_hex32_on_success() {
@@ -615,7 +615,7 @@ mod tests {
         assert_eq!(tok, "0123456789abcdeffedcba9876543210");
     }
 
-    /// R5-H11: reader が 16 byte を満たさず短く返してきたら `read_exact` が
+    /// reader が 16 byte を満たさず短く返してきたら `read_exact` が
     /// `UnexpectedEof` を返し、`generate_lock_token_from` は Err を返す
     /// (= panic しない)。旧実装は `.expect()` で daemon を abort させていた。
     #[test]
@@ -631,7 +631,7 @@ mod tests {
         );
     }
 
-    /// R5-H11: reader が即 I/O error を返してきたら、その error が
+    /// reader が即 I/O error を返してきたら、その error が
     /// そのまま伝播する (= panic しない)。
     #[test]
     fn generate_lock_token_propagates_read_error() {
@@ -702,7 +702,7 @@ mod tests {
         );
     }
 
-    /// idempotency (DR-0008 R4-C9): 既に holder の client が再 acquire しても Denied に
+    /// idempotency: 既に holder の client が再 acquire しても Denied に
     /// せず、発行済 token をそのまま返す。`newly_acquired: false` で state 変化なしを
     /// 示す (= caller は mode.change / lifecycle を発火しない)。
     ///

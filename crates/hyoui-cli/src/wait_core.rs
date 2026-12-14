@@ -15,7 +15,7 @@
 //!   [`SnapshotCell`] が鏡像を担う。
 //! - wait-idle は `SequenceNo` 比較で実装する。snapshot を polling して
 //!   `current_seqno` (= 子からの output で増える) が `<duration>` 期間 unchanged
-//!   になったら成立。Phase A2 (= daemon-side `last_input_at` 配線) が完成したら
+//!   になったら成立。daemon-side の `last_input_at` を配線したら
 //!   そちらに切り替える。
 
 use std::io::Cursor;
@@ -330,11 +330,11 @@ pub fn wait_for_pattern(
     }
 }
 
-/// `wait-idle:<duration>` 系の共通実装 (Phase A1 = SequenceNo 観察)。
+/// `wait-idle:<duration>` 系の共通実装 (= SequenceNo 観察)。
 ///
 /// snapshot を polling し、`current_seqno` が `idle_for` 期間 unchanged なら成立。
 /// `current_seqno` は子からの output で増えるので、それが止まる = 描画 idle と
-/// 解釈できる。Phase A2 (= daemon-side `last_input_at` 配線) が完成したら、
+/// 解釈できる。daemon-side の `last_input_at` を配線したら、
 /// より厳密な「子からの入力 bytes idle」に切り替える。
 ///
 /// - `timeout` は **絶対 timeout** (= idle 検出までの最大 budget)。`None` で無限。

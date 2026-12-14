@@ -15,7 +15,7 @@ path = "src/lib.rs"
 [dependencies]
 # core (blocking `ClientConnection`, config, discovery, input_bytes, cli spec parser)。
 # tokio 系依存は本 crate に閉じ、`crates/hyoui` の Cargo.toml は変更しない (DR-0027 §2)。
-hyoui = { path = "../hyoui", version = "0.16" }
+hyoui = { path = "../hyoui", version = "0.17" }
 
 # HTTP server: axum + tokio + tower。JSON body / query.
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
@@ -46,14 +46,17 @@ tempfile = { workspace = true }
 # 高レベルの `webauthn-rs` ではなく core を直に使うのは、`residentKey: "required"`
 # (決定 2) が core の builder でしか表せないため — 高レベル API は
 # `residentKey: "discouraged"` を hardcode する。
-webauthn-rs-core = "=0.6.1-dev"
+webauthn-rs-core = "=0.6.2"
 url = "2.5.8"
 
 [dev-dependencies]
 # integration test (tests/auth_routes.rs) は lib の [dependencies] を継承しないので、
 # router を組むための core と隔離 state dir 用の tempfile をここにも並べる。
-hyoui = { path = "../hyoui", version = "0.16" }
+hyoui = { path = "../hyoui", version = "0.17" }
 tempfile = { workspace = true }
+# test の偽 daemon は長い $TMPDIR の下に socket を置くので、bind / connect は
+# 本体と同じく sockat を通す (DR-0041 決定 5)。
+sockat = { workspace = true }
 # Router 単体の smoke test 用 (実 daemon を巻き込む e2e は hyoui-cli/tests/web_e2e_api.rs
 # 側で `CARGO_BIN_EXE_hyoui` 経由で subprocess として daemon を起動する)。
 tower = { version = "0.5", default-features = false, features = ["util"] }
@@ -61,6 +64,6 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "test-util"] }
 serde_json = { workspace = true }
 futures-util = { version = "0.3", default-features = false }
-# gate 4 の仮想 authenticator。`crypto` は softtoken を `AuthenticatorBackend`
-# (= client_data を自分で組む口) として使うために要る。
-webauthn-authenticator-rs = { version = "=0.6.1-dev", features = ["softtoken", "crypto"] }
+# 仮想 authenticator (DR-0036 の gate 4)。softtoken を `AuthenticatorBackend`
+# (= client_data を自分で組む口) として使う。
+webauthn-authenticator-rs = { version = "=0.6.2", features = ["softtoken"] }

@@ -35,6 +35,10 @@ use std::collections::BTreeSet;
 ///   もしくは明示 error にする
 /// - `"leader-request-v1"`: `leader.request` message (DR-0033、rw client が接続を
 ///   維持したまま resize leader を奪取する)
+/// - `"resize-notify-v1"`: daemon → client の `resize.notify` (DR-0044、leader の
+///   resize が適用された後の画面寸法)。daemon はこの cap を negotiate した client にだけ
+///   送る (= 旧 client は未知 kind を受けない)。CLI の attach client も既定の cap 集合で
+///   受けるが、外側端末の大きさは変えられないので読み捨てる
 pub const MVP_CAPS: &[&str] = &[
     "data",
     "lock",
@@ -47,6 +51,7 @@ pub const MVP_CAPS: &[&str] = &[
     "set-v1",
     "upgrade-v1",
     "leader-request-v1",
+    "resize-notify-v1",
 ];
 
 /// 2 つの cap 集合の intersect を取って `Vec<String>` で返す。
@@ -102,6 +107,7 @@ mod tests {
         assert!(MVP_CAPS.contains(&"set-v1"));
         assert!(MVP_CAPS.contains(&"upgrade-v1"));
         assert!(MVP_CAPS.contains(&"leader-request-v1"));
+        assert!(MVP_CAPS.contains(&"resize-notify-v1"));
     }
 
     /// wait-l0 cap は DR-0006 §9 改訂 (state-based wait 移行) に伴い削除済。

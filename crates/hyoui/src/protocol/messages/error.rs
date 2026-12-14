@@ -70,11 +70,11 @@ pub enum ErrorCode {
     /// `master.write-timeout` — client → master PTY への raw_data write が、
     /// 子の slow-reader (line discipline buffer 満杯) で idle timeout を超えた。
     /// daemon は当該 client を disconnect する (= 子に届かなかった bytes は
-    /// drop)。R5-C3 で導入。
+    /// drop)。
     MasterWriteTimeout,
     /// `internal.error` — daemon 側の予期しない内部 error (= 通常は OS resource
     /// 不足等)。client が retry すれば成功する余地がある回復可能 error として
-    /// 通知し、daemon 自身は panic せず session を継続する。R5-H11 で導入。
+    /// 通知し、daemon 自身は panic せず session を継続する。
     InternalError,
     /// `record.path-not-absolute` — `record.start.request.output_path` が相対 path
     /// (DR-0016 §9、daemon の cwd と client cwd 不一致を避けるため絶対 path 必須)。

@@ -1,5 +1,5 @@
 //! `hyoui lock acquire` / `hyoui lock release` / `hyoui unlock` の integration test
-//! (DR-0006 §7、task #20)。
+//! (DR-0006 §7)。
 //!
 //! 実 binary を subprocess として spawn し、daemon は test process 内で
 //! `Session::start` で立ち上げる構成。lock の取得・保持・解放・fail mode を
@@ -50,7 +50,7 @@ fn hyoui_bin() -> PathBuf {
 
 /// daemon を Kill control message で終わらせる helper。
 ///
-/// **Rw で接続すること** (= issue 2026-06-11): Ro client の Kill は daemon が
+/// **Rw で接続すること**: Ro client の Kill は daemon が
 /// `mode.not-allowed` で拒否する (= `serve_ro_client_kill_rejected` が仕様の正本)。
 /// 旧実装は Ro で送っていたため kill が no-op になり、各テストの `daemon.join()` は
 /// 子 `/bin/sleep 30` の自然 exit (~28 秒) を黙って待っていた。
@@ -147,7 +147,7 @@ fn lock_acquire_prints_token_and_blocks_until_sigterm() {
         "hyoui lock acquire should exit 0 on SIGTERM, got {status:?}"
     );
     kill_daemon(&sock);
-    // 無限ハング防止 (= issue 2026-06-11): daemon serve が wedge しても deadline fail。
+    // 無限ハング防止: daemon serve が wedge しても deadline fail。
     let _ = join_with_deadline(daemon, Duration::from_secs(30), "lock_cli daemon serve");
 }
 

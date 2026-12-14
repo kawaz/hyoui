@@ -311,7 +311,7 @@ fn attach_other_session_from_inside_is_allowed() {
     );
 }
 
-/// codex review #3 regression: `--socket` 明示経路でも self-attach ガードが効く
+/// regression: `--socket` 明示経路でも self-attach ガードが効く
 /// (= `hyoui attach --socket=<自分の sock>` で sid 経路のガードを迂回できない)。
 /// best-effort の UX ガード (canonical path 比較、path 偽装までは追わない)。
 #[test]
@@ -382,12 +382,12 @@ fn attach_other_socket_from_inside_is_allowed() {
     );
 }
 
-// ── Fable review C1 (2026-06-12): env set 時も wait/input の明示 session が効く ──
+// ── env set 時も wait/input の明示 session が効く ──
 
 /// `$HYOUI_SESSION_ID` が set でも、`hyoui wait <明示sid> <pattern>` は明示 session
 /// に向かう (= 明示 > env)。旧実装は env set で positional 2 個が「余分な positional」
 /// エラーになり、中から別 session への明示 wait が壊れていた (ドッグフーディング即死級)。
-#[ignore = "hyoui wait の StateSnapshotRequest が visible rows のみ配信し scrollback 未対応のため、CI 環境で daemon child の単発 echo 出力が viewport から流れたら pattern 観測不能。根治は docs/issue/2026-06-22-wait-scrollback-snapshot-coverage.md (DR-0013 Phase B 待ち)。test 改変による偽 green 隠蔽を避ける rule に従い ignore する (test-failure-no-tampering)"]
+#[ignore = "hyoui wait は画面の見えている行 (visible rows) だけを見て scrollback を見ないため、CI 環境で子の単発 echo の出力が viewport から流れると pattern を観測できず落ちる。wait が scrollback を見るようになるまで、test を書き換えて green にはせず ignore する"]
 #[test]
 fn wait_explicit_session_wins_over_env() {
     let runtime = runtime_dir();
@@ -417,7 +417,7 @@ fn wait_explicit_session_wins_over_env() {
 }
 
 /// 中から (= env set) `hyoui wait <pattern>` (positional 1 個) は self に解決される。
-#[ignore = "wait_explicit_session_wins_over_env と同根: scrollback 未対応 race。docs/issue/2026-06-22-wait-scrollback-snapshot-coverage.md (DR-0013 Phase B) で根治追跡"]
+#[ignore = "wait_explicit_session_wins_over_env と同根: hyoui wait が scrollback を見ないため、出力が viewport から流れると pattern を観測できない"]
 #[test]
 fn wait_single_positional_resolves_self_with_env() {
     let runtime = runtime_dir();

@@ -5,8 +5,7 @@
 //! (決定 4) — 子の所有者が CLI と監督者の 2 つになると、停止・再起動・状態確認の
 //! 経路が分岐するため。
 //!
-//! 出力は help 以外すべて JSON、エラーは JSON を stderr に出して非 0 で終わる
-//! (= reference `cli-daemon-subcommands` の出力規約)。
+//! 出力は help 以外すべて JSON、エラーは JSON を stderr に出して非 0 で終わる。
 
 pub mod probe;
 pub mod protocol;

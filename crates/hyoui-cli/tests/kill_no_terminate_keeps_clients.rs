@@ -1,5 +1,4 @@
-//! `hyoui kill --no-terminate` が attach client を蹴らないことの e2e
-//! (docs/issue/2026-07-21-sigcont-alive-child-session-vanish.md)。
+//! `hyoui kill --no-terminate` が attach client を蹴らないことの e2e。
 //!
 //! `--no-terminate` は「signal を 1 発送るだけで session を畳まない」操作なので、
 //! 他 client を detach する必然性がない。旧実装は terminate 経路と同じ

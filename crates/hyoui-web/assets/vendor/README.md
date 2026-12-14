@@ -9,8 +9,8 @@
   同梱 `HackGenConsoleNF-{Regular,Bold}.ttf` を `woff2_compress` v1.0.2 で
   woff2 化)。SIL Open Font License 1.1 (詳細は `fonts/LICENSE.md`)。
   半角:全角=1:2、Nerd Font グリフ + 日本語 JIS 第 1-2 水準を内包し、罫線 /
-  半ブロック / Powerline のメトリクスが安定する。サブセット化は今回未実施
-  (= tailnet 内利用のためサイズ許容、後日 fonttools が入ったら圧縮を検討)。
+  半ブロック / Powerline のメトリクスが安定する。サブセット化はしていない
+  (= gateway は LAN や VPN の内側で使う想定でサイズを許容した。fonttools でのサブセット化は後で検討する)。
 - `fonts/LICENSE.md` — HackGen v2.10.0 の LICENSE (SIL OFL 1.1、
   https://raw.githubusercontent.com/yuru7/HackGen/v2.10.0/LICENSE より取得)。
 - `addon-unicode11.js` — @xterm/addon-unicode11 v0.8.0 UMD build (obtained
@@ -18,10 +18,6 @@
   https://cdn.jsdelivr.net/npm/@xterm/addon-unicode11@0.8.0/lib/addon-unicode11.js).
   MIT License. Unicode 11 の絵文字幅を xterm.js に反映するアドオン (= daemon 側
   vt100 emulator の width 2 判定と一致させる)。
-- `addon-fit.js` — @xterm/addon-fit v0.10.0 UMD build (obtained 2026-07-21
-  from https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js).
-  MIT License. コンテナサイズから cols/rows を計算して xterm.js の grid を
-  fit させるアドオン (= viewport 変化 / iframe 幅 に追従、DR-0027 UI 側)。
 - `addon-web-links.js` — xterm-addon-web-links v0.9.0 UMD build (obtained
   2026-08-24 from
   https://registry.npmjs.org/xterm-addon-web-links/-/xterm-addon-web-links-0.9.0.tgz).

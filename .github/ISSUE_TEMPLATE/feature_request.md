@@ -35,9 +35,8 @@ flag" / "do it in user-space scripts" / etc.
 ## Scope / fit
 
 <!--
-- Does it fit hyoui's "drive from the outside" philosophy ([DR-0005])?
-- Is it MVP (v0.1.x) / v0.2.0 (automation API) / v0.3.0+ (sinks, transports)?
-  See `docs/ROADMAP.md` if you're unsure.
+- Does it fit hyoui's "drive from the outside" philosophy
+  ([DR-0005](https://github.com/kawaz/hyoui/blob/main/docs/decisions/DR-0005-design-philosophy-external-automation.md))?
 - Does it require a new DR (decision record)? Existing-DR override?
 -->
 

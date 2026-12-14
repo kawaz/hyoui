@@ -4,13 +4,10 @@
 //! 1. 子 PTY を `Pty::spawn` で起動 (= DR-0017 session anchor: openpty + 手動
 //!    fork + execvp。daemon が controlling tty を握り、子は同 session・別 pgrp・
 //!    foreground で起動)
-//! 2. Unix socket を `UnixSock::listen` で bind (perm 0600 + 親 dir 0700)
+//! 2. Unix socket を `UnixSock::listen` で bind (perm 0700 + 親 dir 0700)
 //!
-//! `Session::serve` (Phase 9 で導入) が本流の lifecycle entry point:
+//! `Session::serve` が唯一の lifecycle entry point:
 //! multi-attach + bounded mpsc + lock/leader + status/tail/wait を担う。
-//!
-//! 旧 `accept_handshake_once` (Phase 7) と `run` (Phase 8、1-client 限定の同期 path) は
-//! R4-M1 (v0.1.4) で撤去済。`serve` で完全に置き換えられた。
 
 use std::os::fd::AsFd;
 use std::sync::{MutexGuard, TryLockError};
@@ -52,7 +49,7 @@ use crate::daemon::broadcast::{
     poll_writable, retire_client, send_control, write_closing,
 };
 
-/// R5-H7: send `sig` to the child's whole process group instead of only the
+/// Send `sig` to the child's whole process group instead of only the
 /// session-leader PID, so descendants that the shell may have backgrounded
 /// (= grandchildren of the daemon, e.g. `sh -c 'sleep 100 &'`) are not
 /// orphaned to `init`/`launchd`.
@@ -101,7 +98,7 @@ fn kill_pgrp(child: Pid, sig: Signal) -> nix::Result<()> {
     }
 }
 
-/// R5-FB1: `run --until PATTERN` の sliding window scanner。
+/// `run --until PATTERN` の sliding window scanner。
 ///
 /// 子 PTY master 出力に対し chunk 単位で `feed(&[u8])` を呼ぶ。各 chunk について
 /// `(carry + new_bytes)` の連結に対し substring scan を行い、match があれば
@@ -156,7 +153,7 @@ impl UntilWatcher {
     }
 }
 
-// R5-H6: SIGCHLD self-pipe ownership gate (= `sys::signal::SELFPIPE_OWNER_LOCK`).
+// SIGCHLD self-pipe ownership gate (= `sys::signal::SELFPIPE_OWNER_LOCK`).
 //
 // SIGCHLD disposition + the `SELFPIPE_WRITE_FD` global are process-wide;
 // only one owner at a time may install the self-pipe.
@@ -188,14 +185,14 @@ struct SigchldOwner {
 /// daemon の serve が self-pipe に handler を張る signal。[`acquire_sigchld_selfpipe`] が
 /// 張り、[`unblock_handled_signals`] が daemon の起動時に block を外す (= 2 つが同じ一覧を見る)。
 ///
-/// - SIGCHLD: 子の状態変化 (exit / stop / continue) で poll を起こす (R5-H6)。これだけは
+/// - SIGCHLD: 子の状態変化 (exit / stop / continue) で poll を起こす。これだけは
 ///   必須で、張れなければ self-pipe を使わず 500ms の polling に落ちる
 /// - SIGTSTP: 握り潰す (= daemon を外部の TSTP で止めさせない、DR-0015 §2.3 で軸 2 廃止後の
 ///   意図的挙動)
 /// - SIGCONT: stopped の子の invariant 回復 (DR-0001 軸 1/2 配線)
 /// - SIGTERM / SIGINT: graceful shutdown (killpg(SIGTERM) → finalize escalation →
 ///   SessionExitNotify → socket unlink) に流す。handler が無いと daemon が即死し、子は SIGHUP の
-///   巻き添えで死に socket の残骸が残る (issue 2026-06-11 優先3)
+///   巻き添えで死に socket の残骸が残る
 /// - SIGUSR1: 隠し upgrade trigger (`kill -USR1 <daemon-pid>` で self-exec、DR-0028 Phase 1)
 ///
 /// SIGCHLD 以外は best-effort (= 張れなくても当該 signal が既定の挙動になるだけ)。
@@ -282,7 +279,7 @@ use super::tail::{broadcast_tail_end_to_followers, tail_end_reason_from_outcome}
 
 /// daemon 1 つ分の起動済 session。
 ///
-/// `Session` は **`Drop` で子 PTY を graceful に終了する** (R4-H4):
+/// `Session` は **`Drop` で子 PTY を graceful に終了する**:
 /// - SIGTERM を送って最大 `DROP_TERM_WAIT` (= 500ms) 待つ
 /// - 残っていれば SIGKILL
 /// - `waitpid(WNOHANG)` で短い loop で reap し zombie を回収
@@ -319,7 +316,7 @@ struct SessionInner {
     listener: UnixSock,
 }
 
-/// R5-H12: `HYOUI_ALLOW_CORE` env が `"1"` のとき true を返す。
+/// `HYOUI_ALLOW_CORE` env が `"1"` のとき true を返す。
 /// `Session::start` で core dump 抑止を skip する opt-out 用 (debug 時のみ想定)。
 fn core_dump_allowed_by_env() -> bool {
     core_dump_allowed_value(std::env::var("HYOUI_ALLOW_CORE").ok().as_deref())
@@ -366,7 +363,7 @@ impl Session {
         if config.cmd.is_empty() {
             return Err(Error::Invalid("DaemonConfig::cmd must not be empty"));
         }
-        // R5-H12: daemon process は `lock_token` / `HYOUI_LOCK_TOKEN` env 等の
+        // daemon process は `lock_token` / `HYOUI_LOCK_TOKEN` env 等の
         // secret を memory 上に常駐させる。`panic = "abort"` / SIGSEGV / SIGABRT
         // で core dump が `/cores/...` や `systemd-coredump` に書かれると、
         // 同 UID の他 process / 管理者に secret が leak する。
@@ -441,6 +438,27 @@ impl Session {
         use crate::sys::FdExt as _;
         let pty = Pty::from_master_fd(master_fd);
         pty.master_fd().set_nonblocking(true)?;
+        // DR-0028 §3: 再構築する screen state の寸法は、引き継いだ PTY の実寸にする。
+        // 寸法は kernel が PTY に持っている正本なので、引き継ぎ (state file / env) の値では
+        // なく master から読む。引き継ぎの `cols` / `rows` は旧 daemon の起動時の値で、
+        // その後の leader の resize を含まない。これを使うと、upgrade 直後は次の resize まで
+        // screen state (attach 復元の画面、snapshot、handshake の window-size) が実際の PTY と
+        // 食い違う。読めない時 (= 引き継いだ fd が端末でない等) と寸法 0 の時は引き継ぎの値の
+        // まま進める。
+        //
+        // Design rationale: `config.cols` / `config.rows` を上書きする。`Session::serve` が
+        // screen state をこの値で作るので、復帰経路だけの別 field を足さずに済む。上書き後の
+        // 値は「この daemon process が始まった時の寸法」で、通常起動 (`Session::start` が
+        // この値で PTY を開く) と同じ意味になる。
+        let mut config = config;
+        if let Ok((cols, rows)) = pty.window_size()
+            && cols > 0
+            && rows > 0
+        {
+            let (cols, rows) = crate::daemon::normalize_size(cols, rows);
+            config.cols = cols;
+            config.rows = rows;
+        }
         let listener = UnixSock::resume_inherited(listener_fd, config.socket_path.clone(), lock);
         Ok(Self {
             config,
@@ -489,10 +507,9 @@ impl Session {
         &self.inner().pty
     }
 
-    /// Phase 9: multi-attach 対応の serve loop。
+    /// multi-attach 対応の serve loop。
     ///
-    /// 旧 `Session::run` (= Phase 8、1-client 限定) の上位互換であり、R4-M1 で
-    /// 唯一の本流 entry point になった。複数 client を同時に accept、子 PTY 出力を
+    /// session の唯一の本流 entry point。複数 client を同時に accept、子 PTY 出力を
     /// 全 client にブロードキャスト、各 client 入力を子 PTY に集約する。各 client は
     /// byte 上限付きの送信 queue を持ち (serve loop が nonblocking で書く、DR-0037 段階 4)、
     /// queue 超過時はその client のみ disconnect する (DR-0008 §8.2)。
@@ -505,7 +522,7 @@ impl Session {
     /// daemon は終了する。「clients == 0 でも daemon 維持」は v0.2.0+ で
     /// `--keep-running` 等の opt-in で導入する想定。
     pub fn serve(mut self) -> Result<i32, Error> {
-        // R4-H4: Drop は `start` 後 `serve` 未呼出のフォールバック専用。
+        // Drop は `start` 後 `serve` 未呼出のフォールバック専用。
         // serve は正常 path として inner を消費する。`inner.take()` 後は
         // serve の末尾で self が drop されるとき `Session::drop` が呼ばれるが、
         // inner == None で no-op になる (= 各 field は SessionInner の
@@ -572,7 +589,7 @@ impl Session {
             scrollback.push(std::time::Instant::now(), bytes);
         }
 
-        // R5-H6: Try to acquire process-wide SIGCHLD self-pipe ownership.
+        // Try to acquire process-wide SIGCHLD self-pipe ownership.
         // The `Some` branch installs SIGCHLD → self-pipe so `poll(2)` wakes
         // immediately on child STOP/CONT/exit (= 500ms latency → ~ms).
         // The `None` branch falls back to the legacy ChildLifecycle polling
@@ -581,7 +598,7 @@ impl Session {
         // in concurrent test runs).
         let sigchld_owner = acquire_sigchld_selfpipe();
 
-        // Issue #1 + user request: `--debug-dump=<path>` で子 PTY からの raw bytes を
+        // `--debug-dump=<path>` で子 PTY からの raw bytes を
         // append-only で file に書き出す。daemon process が直接 open / write し、
         // failure 時は daemon のログに warn 1 行だけ出して dump を諦める (= session は止めない)。
         let mut debug_dump_file: Option<std::fs::File> =
@@ -760,8 +777,8 @@ impl Session {
 
             // 終端 drain: SessionExitNotify を書き終えるまで待つ。これをしないと、直後の
             // close で client が SessionExitNotify を読む前に EOF を観測する race が起きる
-            // (issue 2026-06-11 優先1 で client の socket EOF を `ConnectionLost` (= 非 0 exit)
-            // に分離したため、子の正常 exit code を返すべき場面で exit 9 が漏れる)。
+            // (client は socket EOF を `ConnectionLost` (= 非 0 exit) として扱うため、
+            // 子の正常 exit code を返すべき場面で exit 9 が漏れる)。
             flush_until(&clients, Instant::now() + DRAIN_BUDGET);
         }
         for ch in clients.drain(..) {
@@ -769,7 +786,7 @@ impl Session {
         }
         drain_closing(&mut closing);
 
-        // DR-0015 Task 22 (linger pattern): 子 exit 直後に socket を即 unlink すると、
+        // DR-0015 (linger pattern): 子 exit 直後に socket を即 unlink すると、
         // run の親 attach (= exec attach pattern) が間に合わずに ENOENT で失敗する
         // race が発生する (= 短命子 /bin/echo 等)。tmux / abduco 流の「子 exit 後も
         // 短時間 attach 待ち」を実装。linger 期間 (= 2 秒) listener から 1 client だけ
@@ -790,7 +807,7 @@ impl Session {
 
         // DR-0001 軸 1/2 配線で install した SIGTSTP / SIGCONT / SIGTERM / SIGINT
         // handler を default に戻す。**socket unlink (= drop(listener)) を含む shutdown
-        // シーケンス完了後**まで遅延させるのが要点 (= issue 2026-06-11 優先3 後退修正)。
+        // シーケンス完了後**まで遅延させるのが要点。
         //
         // 早すぎる SIG_DFL 復帰は危険: SIGTERM/SIGINT 経路の shutdown は
         // killpg(SIGTERM) → finalize_child の escalation (最長 ~7s) → SessionExitNotify
@@ -800,7 +817,7 @@ impl Session {
         // (= child 巻き添え + socket 残骸)。handler を据え置けば 2 発目以降は
         // self-pipe write skip の no-op で握り潰され、shutdown シーケンスが完走する。
         //
-        // SIGCHLD は既存配線 (R5-H6) と整合するため install_default はしない
+        // SIGCHLD は既存の self-pipe 配線と整合するため install_default はしない
         // (= test 終了後に同 disposition が残留することを許容、handler 自体は
         // SELFPIPE_WRITE_FD == -1 で write skip するため副作用なし)。
         if had_owner {
@@ -817,7 +834,7 @@ impl Session {
     }
 }
 
-/// DR-0015 Task 22: 子 PTY exit 後に短時間 attach を待つ linger helper。
+/// DR-0015: 子 PTY exit 後に短時間 attach を待つ linger helper。
 ///
 /// `Session::serve` が `ChildExited` を観測した後、socket を即 unlink せず最大
 /// `LINGER_DURATION` (= 2 秒) listener から accept + handshake を継続する。
@@ -919,7 +936,7 @@ fn linger_for_late_attach(
     drain_closing(&mut closing);
 }
 
-/// R4-H4: `Session` の Drop は `start()` 後に `serve` を呼ばずに drop された
+/// `Session` の Drop は `start()` 後に `serve` を呼ばずに drop された
 /// ケース (= test panic、初期化失敗後 early return 等) で子 PTY が orphan として
 /// 残らないようにする。
 ///
@@ -968,7 +985,7 @@ impl Drop for Session {
         }
 
         // 2. SIGTERM を送る。child が既に exit 済なら ESRCH で失敗 → 無視。
-        // R5-H7: process group (= setsid 済の子 + その子孫) 全体に届かせる。
+        // process group (= setsid 済の子 + その子孫) 全体に届かせる。
         let _ = kill_pgrp(child, Signal::SIGTERM);
 
         // 3. graceful wait loop。reap できたら return、timeout したら SIGKILL。
@@ -988,7 +1005,7 @@ impl Drop for Session {
         }
 
         // 4. SIGKILL → 短い loop で reap。
-        // R5-H7: SIGTERM 同様 process group 全体に向ける。
+        // SIGTERM 同様 process group 全体に向ける。
         let _ = kill_pgrp(child, Signal::SIGKILL);
         let kill_deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
         loop {
@@ -1045,8 +1062,8 @@ fn flush_pending_redraws_if_sync_over(
 /// SIGCHLD バイトは本 helper では処理しない (= caller 側で `lifecycle.poll_with_transition`
 /// を介して transition 判定 → `handle_child_transition` に流す)。
 ///
-/// 戻り値 `Some(RelayOutcome)` は serve_loop を即時終了させる場合 (= issue 2026-06-11
-/// 優先3 で SIGTERM / SIGINT を統合した。受信時に child pgrp へ SIGTERM を送り、
+/// 戻り値 `Some(RelayOutcome)` は serve_loop を即時終了させる場合 (= SIGTERM / SIGINT
+/// の graceful shutdown。受信時に child pgrp へ SIGTERM を送り、
 /// `RelayOutcome::ClientDetachedOrKilled` を返して `--until` match と同じ
 /// finalize escalation (CONT+TERM → grace → KILL) → SessionExitNotify broadcast →
 /// socket unlink 経路に乗せる)。
@@ -1056,14 +1073,19 @@ fn flush_pending_redraws_if_sync_over(
 /// SIGCONT が同一 drain batch に入り、本判定の時点ではまだ child の Stopped
 /// transition が `ChildLifecycle::poll_with_transition` に消費されていない (=
 /// `is_stopped()` latch が false)。この window では transition がまだ kernel の
-/// wait queue に残っているので、`waitpid(WNOHANG | WUNTRACED)` で直接 Stopped を
-/// 拾える。`ChildLifecycle` の latch state は更新しない (= 先取りした transition
-/// は後段 poll では二度と観測されないが、起こすだけが目的なので問題ない)。
+/// wait queue に残っているので、wait queue を直接覗けば Stopped が分かる。
+/// `ChildLifecycle` の latch state はここでは更新しない (= 報告は残るので、後段の poll が
+/// 拾って latch を立てる)。
 ///
 /// Stopped 以外 (= Alive / Exited / error) は false を返す。
+///
+/// 報告は `WNOWAIT` で覗くだけで消費しない ([`crate::sys::procstate::has_unreaped_stop`])。
+/// 消費する `waitpid` で確かめると、この確認と子の終了が重なった時に終了の報告を取って
+/// 捨ててしまい、serve_loop の後段の `waitpid` が ECHILD になって子を見失う (= 子が
+/// 生きている扱いのまま master の EOF を読み続け、daemon が終わらない)。覗くだけなので、
+/// 停止の報告も後段の `poll_with_transition` がそのまま拾って latch を立てる。
 fn child_is_stopped_via_waitpid(child: Pid) -> bool {
-    let flags = WaitPidFlag::WNOHANG | WaitPidFlag::WUNTRACED;
-    matches!(waitpid(child, Some(flags)), Ok(WaitStatus::Stopped(_, _)))
+    crate::sys::procstate::has_unreaped_stop(child.as_raw())
 }
 
 /// DR-0015 §2.3: 軸 2 (= 親 hyoui 自身の外部 SIGTSTP 経路) は廃止。
@@ -1097,7 +1119,7 @@ fn handle_suspend_signals(
             // なら一緒に起こす (= 防衛策、軸 2 廃止後も「daemon だけ動いて子 STOP」
             // 状態を残さない)。
             //
-            // issue 2026-06-11 優先2: ここで自前 `waitpid(WUNTRACED)` を呼んで
+            // ここで自前 `waitpid(WUNTRACED)` を呼んで
             // stopped 判定すると **不発する**。child の Stopped transition は SIGCHLD
             // 経由で既に `lifecycle.poll_with_transition` が消費済で、再度 waitpid を
             // 呼んでも `StillAlive` が返る (= kernel は Stopped transition を一度しか
@@ -1109,18 +1131,16 @@ fn handle_suspend_signals(
             // `poll_with_transition` より **先** に呼ぶため、ここに来た時点ではまだ
             // Stopped transition が消費されておらず `is_stopped()` は false (= latch
             // 未設定)。この window だけ、Stopped transition がまだ kernel の wait
-            // queue に残っている (= poll 未実行) ので、自前 `waitpid(WNOHANG |
-            // WUNTRACED)` が **当該ケースに限り** Stopped を拾える (= 後段の
-            // `poll_with_transition` が拾うはずだった transition を先取りする形)。
+            // queue に残っている (= poll 未実行) ので、wait queue を消費せずに覗けば
+            // **当該ケースに限り** Stopped が分かる (= 報告は後段の
+            // `poll_with_transition` がそのまま拾う)。
             //
-            // Design rationale: latch (= 通常ケース) と直接 waitpid フォールバック
+            // Design rationale: latch (= 通常ケース) と wait queue の覗き見フォールバック
             // (= 同一 batch ケース) の両建てで両ケースをカバーする。drain を poll の
             // 後ろへ移す案より既存 serve_loop 構造への影響が小さい (= drain → poll の
-            // 順序、SIGTERM/SIGINT 処理位置を変えずに済む)。直接 waitpid は
-            // `lifecycle` の latch state を更新しない (= &ChildLifecycle のまま) が、
-            // ここで先取りした Stopped transition は後段 poll では二度と観測されない
-            // ので、起こすだけで十分 (= 子は CONT 後 Continued transition を出し、
-            // 後段で `record_child_continued` 経路に乗る)。
+            // 順序、SIGTERM/SIGINT 処理位置を変えずに済む)。覗き見は
+            // `lifecycle` の latch state を更新しない (= &ChildLifecycle のまま)。報告を
+            // 消費しないので、子の終了と重なっても終了の報告は後段の waitpid に残る。
             if lifecycle.is_stopped() || child_is_stopped_via_waitpid(child) {
                 let _ = kill_pgrp(child, Signal::SIGCONT);
             }
@@ -1138,7 +1158,7 @@ fn handle_suspend_signals(
             );
             state.set_upgrade_pending();
         } else if sig_i32 == Signal::SIGTERM as i32 || sig_i32 == Signal::SIGINT as i32 {
-            // issue 2026-06-11 優先3: graceful shutdown。`--until` match と同じ経路
+            // graceful shutdown。`--until` match と同じ経路
             // (= killpg(SIGTERM) → finalize escalation → SessionExitNotify → socket
             // unlink) に乗せる。handler 未登録だと daemon 即死 → child SIGHUP 巻き添え
             // 死 + socket 残骸になっていた。
@@ -1161,7 +1181,8 @@ fn handle_suspend_signals(
         // daemon は SIGTSTP を self-pipe handler 経由で受け、本 loop は何もしない。
         // この結果、外部 `kill -TSTP <daemon-pid>` を送っても daemon は STOPPED に
         // **入らない** (= signal が self-pipe へ吸い込まれて消える、実機確認済み:
-        // findings 2026-06-11 §仮説2)。これは「daemon を外部 TSTP で止めさせない」
+        // docs/findings/2026-06-11-signal-suspend-interaction-audit.md の仮説 2)。
+        // これは「daemon を外部 TSTP で止めさせない」
         // 意図的な挙動 (= daemon は常駐 anchor であるべきで、外部からの suspend で
         // 子もろとも止まると透過性が壊れる)。
         //
@@ -1230,8 +1251,8 @@ fn notify_child_stopped(
 
     // DR-0017 §柱2 拡張 (2026-07-24): 全 rw client (= Rw / RwNoLeader) に broadcast。
     // 旧実装は leader 1 client にのみ送っていたが、2 つ目以降の rw attach client
-    // (= 非 leader) が child stop を検知できず画面固着する bug (実測確定、docs/issue/
-    // 2026-07-24-bug-tstp-intercept-followups.md H3) の対策。ro client は「見に来た
+    // (= 非 leader) が child stop を検知できず画面固着する bug (実測で確定) の対策。
+    // ro client は「見に来た
     // だけ」なので対象外、cap `child-state-v1` を持つ client のみ notify する。
     // rw client が 0 or 全員 cap 未対応なら SIGCONT を送らず stopped のまま残す
     // (= 外側 API `hyoui kill --signal=CONT` で起こせる、DR-0017 §柱2 の
@@ -1466,15 +1487,15 @@ fn serve_loop(
 ) -> RelayOutcome {
     // debug_dump は loop 内で再借用するため局所変数に move する。
     let mut debug_dump = debug_dump;
-    // R4-C3: 別 thread で進行中の handshake worker 群。worker が `do_handshake_stage`
+    // 別 thread で進行中の handshake worker 群。worker が `do_handshake_stage`
     // を完了すると `rx` に Ok/Err が流れる。本 vector は serve_loop が所有し、各
     // iteration で try_recv で完了したものを引き取って `clients` に integrate する。
     let mut pending_handshakes: Vec<PendingHandshake> = Vec::new();
     // DR-0037 段階 1: client socket の recv 先 (全 client で共有、周回ごとに再利用)。
     let mut client_recv_buf = vec![0u8; CLIENT_RECV_CHUNK];
-    // R4-H14: 子の Stopped/Continued 追跡。loop 越しに状態を保持する。
+    // 子の Stopped/Continued 追跡。loop 越しに状態を保持する。
     let mut lifecycle = ChildLifecycle::default();
-    // R5-FB1: `run --until PATTERN` の sliding window matcher。chunk 境界を
+    // `run --until PATTERN` の sliding window matcher。chunk 境界を
     // 跨ぐ needle を捉えるため、直近 (needle.len() - 1) bytes を carry に残す。
     let mut until_watcher: Option<UntilWatcher> = config
         .until
@@ -1653,7 +1674,7 @@ fn serve_loop(
             };
             poll_fds.push(PollFd::new(ch.stream.as_fd(), events));
         }
-        // R5-H6: SIGCHLD self-pipe slot is appended last so it does not shift
+        // SIGCHLD self-pipe slot is appended last so it does not shift
         // client indexing. Tracked separately by the `sigchld_idx` offset.
         let sigchld_idx = if let Some(sp) = sigchld_pipe {
             let idx = poll_fds.len();
@@ -1674,9 +1695,9 @@ fn serve_loop(
         // poll timeout の決定。デフォルトは無限 block (= 別 fd の POLLIN /
         // self-pipe wake で起きる) で、以下の cap を順に適用して頭打ちする:
         //
-        // - R4-C3: pending handshake がある間は 50ms。完了通知 (mpsc) は fd-poll
+        // - pending handshake がある間は 50ms。完了通知 (mpsc) は fd-poll
         //   できないため、短い周期で try_recv する必要がある。
-        // - R5-H6 fallback: SIGCHLD self-pipe の ownership を取れず
+        // - SIGCHLD self-pipe を使えない時の fallback: ownership を取れず
         //   `sigchld_pipe == None` で動く serve は、poll_fds に self-pipe fd を
         //   積めない。pending_handshakes が空のとき poll が無限 block すると、
         //   idle 中 (= master 出力も client 入力も無い) の子 STOP / exit を
@@ -1743,7 +1764,7 @@ fn serve_loop(
         if buffered_frames {
             poll_timeout = cap_poll_timeout(poll_timeout, 0);
         }
-        // R4-C3: Timeout 経路では poll_fds の revents は使わないので、まず borrows を
+        // Timeout 経路では poll_fds の revents は使わないので、まず borrows を
         // 解いてから check_wait_timeouts / process_pending_handshakes を呼ぶ。
         // Ready 経路では revents を集めてから drop する (= 通常処理に進む)。
         let outcome_kind = poll(&mut poll_fds, poll_timeout);
@@ -1782,7 +1803,7 @@ fn serve_loop(
             }
             Ok(PollOutcome::Interrupted) => {
                 drop(poll_fds);
-                // R5-H6 + DR-0001 軸 1/2: SIGCHLD / SIGTSTP / SIGCONT may have
+                // DR-0001 軸 1/2: SIGCHLD / SIGTSTP / SIGCONT may have
                 // arrived. Drain self-pipe + dispatch policy. EINTR alone
                 // (without self-pipe ready) still benefits from the same drain
                 // (= no-op if empty).
@@ -1811,7 +1832,7 @@ fn serve_loop(
             }
             Ok(PollOutcome::Timeout) => {
                 drop(poll_fds);
-                // R5-H6 fallback: self-pipe を持たない serve では poll が
+                // self-pipe を使えない時の fallback: self-pipe を持たない serve では poll が
                 // child state transition で起きないため、timeout 起床のたびに
                 // legacy polling 経路で子の STOP / CONT / exit を拾う。
                 // self-pipe を持つ通常 path はここで lifecycle を触らない
@@ -1890,7 +1911,7 @@ fn serve_loop(
             }
         };
 
-        // R4-C3: 完了済 pending handshake を取り込む (= 子 client として登録、
+        // 完了済 pending handshake を取り込む (= 子 client として登録、
         // または timeout で破棄)。new client 登録による leader 昇格 + mode.change
         // broadcast 等も `process_pending_handshakes` 内で処理する。
         process_pending_handshakes(
@@ -1908,7 +1929,7 @@ fn serve_loop(
         // DR-0013 §6 Phase A: sync 終了で pending redraw を flush。
         flush_pending_redraws_if_sync_over(clients, screen_state, pending_redraws);
 
-        // R5-H6 + DR-0001 軸 1/2: SIGCHLD / SIGTSTP / SIGCONT wake-up handling.
+        // DR-0001 軸 1/2: SIGCHLD / SIGTSTP / SIGCONT wake-up handling.
         // Drain the self-pipe + dispatch each signal byte. SIGTSTP / SIGCONT が
         // 入っていれば軸 2 / invariant 回復 policy をここで発火させる。
         // SIGCHLD については従来通り lifecycle.poll で transition を取り出し、
@@ -1952,11 +1973,11 @@ fn serve_loop(
         // 1. listener: 新規 client accept (= handshake worker を spawn するだけ。
         //    handshake 自体は別 thread で動くので serve_loop は blocking しない)
         if listener_revents.contains(PollFlags::POLLIN) {
-            // D6: 集合 DoS 対策で attach 数を上限化。超過なら fd だけ accept して
+            // 集合 DoS 対策で attach 数を上限化。超過なら fd だけ accept して
             // 即 close (= 接続試行を OS に到達させない形にすると、kernel の listen
             // backlog で stuck する。一旦 fd を取って socket を close するのが安全)。
             //
-            // R5-H2: pending handshake と attached client は **独立 cap** で
+            // pending handshake と attached client は **独立 cap** で
             // 頭打ちする。旧実装は両者を合算して MAX_PENDING_HANDSHAKES (= 64) で
             // 切っていたため、64 client が居る状態では新規 attach が一切できなく
             // なる事故が起きていた。現在は:
@@ -2021,7 +2042,7 @@ fn serve_loop(
                             defer_child_exit(&mut deferred_exit, &mut exit_drain_deadline, code);
                         }
                         ChildState::Stopped => {
-                            // R4-H14: SIGTSTP'd 子で master EOF/POLLHUP が連続する間の
+                            // SIGTSTP'd 子で master EOF/POLLHUP が連続する間の
                             // busy-wait 回避。SIGCONT が来るまで 500ms 単位で待機。
                             std::thread::sleep(STOPPED_POLL_INTERVAL);
                         }
@@ -2040,7 +2061,7 @@ fn serve_loop(
                         clients,
                         &mut overflow_ids,
                     );
-                    // Issue #1 + user request: `--debug-dump` の raw bytes 書き出し。
+                    // `--debug-dump` の raw bytes 書き出し。
                     // 子 PTY からの bytes は scrollback / vt100 へ渡る **前** の生
                     // chunk なので、ここで append すれば「daemon が観測した最初の
                     // 形」が保存される (= state 経由の翻訳なし、ANSI escape も含む)。
@@ -2070,7 +2091,7 @@ fn serve_loop(
                     // Phase B で生 byte broadcast を state-driven に置換する。
                     screen_state.process(&buf[..n]);
                     overflow_ids.extend(broadcast_master_bytes(clients, &buf[..n], now));
-                    // R5-FB1: `--until PATTERN` match 検査。一致した瞬間に
+                    // `--until PATTERN` match 検査。一致した瞬間に
                     // 子 process group へ SIGTERM を投げて session 終了させる。
                     // (broadcast / scrollback の後で match 判定するのは、最後の
                     // chunk も client / scrollback には届けるため。)
@@ -2209,7 +2230,7 @@ fn serve_loop(
                             cancel_pending,
                         } => {
                             indices_to_drop.extend(indices);
-                            // codex review 2026-06-12: others/all は in-flight handshake
+                            // others/all は in-flight handshake
                             // (= pending) もキャンセルする。entry drop で worker 側
                             // socket が close され、成立しかけの接続は handshake 失敗
                             // として終わる (= detach をすり抜ける race を防ぐ)。
@@ -2260,7 +2281,7 @@ fn serve_loop(
             // 起きた場合は lock-released は別途 push しない (= explicit な
             // LockRelease 経路でないため、observer は client-detached + lock_holder
             // 変化で推定する想定。GC の Released event から lock-released lifecycle を
-            // 発火するのは将来 task = record の Effect 化 (Phase 2-γ) で扱う)。
+            // 発火するのは record の Effect 化 (DR-0025 Phase 2-γ) で扱う)。
             state
                 .record_registry
                 .push_lifecycle(super::record::LifecycleEvent::ClientDetached {
@@ -2376,7 +2397,7 @@ fn finalize_child(child: Pid, outcome: &RelayOutcome) -> Result<i32, Error> {
 
     // client 都合の終了 (= legacy wait:true kill / --until)。子に SIGCONT+SIGTERM を
     // 送ってから grace 付きで wait。既に exit 済なら kill は ESRCH で失敗 → 無視。
-    // R5-H7: process group 全体に向けて、子が exec した孫 (= shell の background
+    // process group 全体に向けて、子が exec した孫 (= shell の background
     // job 等) も同じ SIGTERM で reap 対象にする。
     let _ = kill_pgrp(child, Signal::SIGCONT);
     let _ = kill_pgrp(child, Signal::SIGTERM);
@@ -2451,7 +2472,7 @@ fn reap_blocking(child: Pid) -> Result<i32, Error> {
     }
 }
 
-// Drop impl の責務分担 (R4-H4 で Session 自体にも Drop 追加 → R4-H6 で Option-based 化):
+// Drop impl の責務分担 (Session 自体も `Option<SessionInner>` を持つ Drop を実装する):
 // - listener (UnixSock) は自身の Drop で socket file を unlink
 // - pty (Pty) は自身の Drop で master fd を close
 // - 正常 path (Session::serve) では `self.inner.take()` で `SessionInner` を
@@ -2737,7 +2758,7 @@ mod tests {
     // ---- cap_poll_timeout unit tests ----
 
     /// NONE (= 無限 block) は常に cap で頭打ちされる。
-    /// R5-H6 fallback (self-pipe 不在 + pending_handshakes 空) で poll が
+    /// SIGCHLD self-pipe を使えない時の fallback (self-pipe 不在 + pending_handshakes 空) で poll が
     /// 無限 block して idle 子の stop/exit を見逃す regression を塞ぐ要。
     #[test]
     fn cap_poll_timeout_caps_none_to_cap() {
@@ -2766,7 +2787,7 @@ mod tests {
         assert_eq!(capped.as_millis(), Some(500));
     }
 
-    // ---- R5-FB1: UntilWatcher unit tests ----
+    // ---- UntilWatcher unit tests ----
 
     /// chunk 内に needle が完全に含まれる場合は即 match。
     #[test]
@@ -2879,14 +2900,13 @@ mod tests {
         let _ = waitpid(child, Some(WaitPidFlag::empty()));
     }
 
-    /// DR-0017 §柱2 拡張 (2026-07-24 修正、H3):
+    /// DR-0017 §柱2 拡張 (2026-07-24 修正):
     /// `notify_child_stopped` は全 rw client (= `Rw` / `RwNoLeader`) に
     /// `SessionChildStoppedNotify` を broadcast する。ro client には送らない。
     /// cap `child-state-v1` 未対応 client も対象外。
     ///
     /// 旧実装は leader 1 client だけに送っていたため、非 leader rw client が
-    /// child stop を検知できず画面固着する bug があった (docs/issue/
-    /// 2026-07-24-bug-tstp-intercept-followups.md H3)。
+    /// child stop を検知できず画面固着する bug があった。
     #[test]
     fn notify_child_stopped_broadcasts_to_all_rw_clients_excluding_ro() {
         use crate::protocol::Mode;
@@ -2949,7 +2969,7 @@ mod tests {
         assert!(state.child_stopped(), "child_stopped フラグは立てられる");
     }
 
-    /// R4-H14: `ChildLifecycle` は SIGSTOP / SIGCONT の transition を取りこぼさず、
+    /// `ChildLifecycle` は SIGSTOP / SIGCONT の transition を取りこぼさず、
     /// stopped 中は `ChildState::Stopped` を返し続け、SIGCONT 後は `Alive` に戻る。
     /// 旧実装 (waitpid without WUNTRACED) では stop 検出が dead code で、
     /// 結果として 5ms sleep の busy-wait に陥っていた。
@@ -3014,7 +3034,7 @@ mod tests {
         assert!(saw_exited, "should reap after SIGKILL");
     }
 
-    /// R4-H14 (regression): stopped 中の連続 poll は CPU spin にならない。
+    /// regression: stopped 中の連続 poll は CPU spin にならない。
     /// 旧実装は `waitpid(WNOHANG)` のみで stop transition を捕捉できず、
     /// `ChildState::Alive` を返して 5ms sleep の loop に陥っていた。
     /// 本テストは `ChildLifecycle::poll` が stop 中に `Stopped` を返し、
@@ -3066,7 +3086,7 @@ mod tests {
         assert!(!sock.exists(), "socket should be unlinked on Drop");
     }
 
-    /// R4-H4: `Session::start` 後に `serve`/`run` を呼ばずに drop されると、
+    /// `Session::start` 後に `serve`/`run` を呼ばずに drop されると、
     /// 子 PTY は SIGTERM → 500ms 待ち → SIGKILL の順で reap され、
     /// orphan process として残らない。
     #[test]
@@ -3114,7 +3134,7 @@ mod tests {
         assert!(!sock.exists(), "socket should be unlinked");
     }
 
-    /// R5-H7: `Session::Drop` の kill 経路は子の process group 全体に送られ、
+    /// `Session::Drop` の kill 経路は子の process group 全体に送られ、
     /// 子が exec した shell が背後に置いた孫 (= `sh -c 'sleep ... &'`) も
     /// orphan として残さず即時 reap される。
     ///
@@ -3208,7 +3228,7 @@ mod tests {
     }
 
     fn client_connect_with_retry(path: &std::path::Path) -> UnixStream {
-        // R4-H5: retry budget は 200 attempts (= 2s) に拡大 (旧 50 = 500ms)。
+        // retry budget は 200 attempts (= 2s) に拡大 (旧 50 = 500ms)。
         // CI 高負荷下で daemon の listen 開始が遅れた場合に false-fail しないよう
         // 余裕を持たせる。成功すれば実時間はほぼ変わらない (= 早期 break)。
         let mut attempts = 0;
@@ -3287,7 +3307,7 @@ mod tests {
         f.body
     }
 
-    // ---- Phase 9 (Session::serve) tests ----
+    // ---- Session::serve tests ----
 
     fn spawn_serve_thread(
         cmd: Vec<String>,
@@ -3306,7 +3326,7 @@ mod tests {
         (session_id, sock_path, dir, handle)
     }
 
-    /// R5-FB1: `run --until PATTERN` を DaemonConfig.until で渡すと、子 PTY
+    /// `run --until PATTERN` を DaemonConfig.until で渡すと、子 PTY
     /// 出力に PATTERN が現れた瞬間 daemon が子に SIGTERM を投げて session が
     /// 終了する。bash で `STOPHERE` を出力したあと `SHOULDNOT` を出すコマンドを
     /// 走らせ、`SHOULDNOT` の前に session が終わる (= until 機能配線済) ことを
@@ -3503,9 +3523,9 @@ mod tests {
         assert_eq!(exit, 7, "子は起こされて `exit 7` まで進むはず");
     }
 
-    // ---- Phase 10 helper unit tests ----
+    // ---- helper unit tests ----
 
-    /// R5-H12: `core_dump_allowed_value` は `Some("1")` のときだけ true。
+    /// `core_dump_allowed_value` は `Some("1")` のときだけ true。
     /// 未設定 / 空文字 / 他の値 (`"0"`, `"true"`, `"yes"`) はすべて false。
     #[test]
     fn core_dump_allowed_value_only_matches_one() {
@@ -3523,7 +3543,7 @@ mod tests {
     /// なので、ここに入れなくても両 test の assert を崩さない。
     static CORE_LIMIT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// R5-H12: `Session::start` 通過後は daemon の `RLIMIT_CORE` の soft が 0 になり
+    /// `Session::start` 通過後は daemon の `RLIMIT_CORE` の soft が 0 になり
     /// (= panic / SIGSEGV で daemon の core dump が書かれない)、hard は呼び出し元の値の
     /// まま残る (= 子が継承して上げ直せなくならない、DR-0043 決定 5)。
     ///
@@ -3664,9 +3684,9 @@ mod tests {
     // に伴い LockState 側へ一本化: lock.rs::session_mode_reflects_holder が同じ検証意図
     // (= holder の有無で session_mode が導出される) をカバーする)
 
-    // ---- Phase 10 e2e tests (= serve_loop 経由) ----
+    // ---- leader / lock e2e tests (= serve_loop 経由) ----
 
-    /// Phase 10: 2nd rw client は leader を取らない (1st が既に leader)。
+    /// 2nd rw client は leader を取らない (1st が既に leader)。
     #[test]
     fn serve_only_first_rw_becomes_leader() {
         let (_sid, sock_path, _dir, handle) = spawn_serve_thread(long_running_cmd());
@@ -3689,6 +3709,124 @@ mod tests {
         .expect("encode");
         Frame::cbor_control(body).encode_to(&mut s1).expect("send");
         s1.flush().expect("flush");
+        let _ = handle.join().expect("daemon thread");
+    }
+
+    /// DR-0044 の e2e。実 PTY の子 (SIGWINCH で `WINCHED` を出す bash) を相手に:
+    ///
+    /// - handshake.response は接続時点の寸法 (既定 80x24) を `window-size` に載せる
+    ///   (leader にも ro にも)
+    /// - leader の resize が適用されると、ro の client に `resize.notify` が届く。その
+    ///   通知は、子が SIGWINCH を受けて出した出力 (`WINCHED`) より**前に**同じ接続の上で
+    ///   届く (= 受けた側が grid を変えてから後続の出力を描ける)
+    /// - leader 自身にも届く
+    /// - cap `resize-notify-v1` を出さなかった client には届かない (status.query を
+    ///   barrier にして、その応答より前に通知が無いことで見る)
+    #[test]
+    fn serve_resize_notify_precedes_post_resize_output_on_each_connection() {
+        let cmd = vec![
+            "/bin/bash".into(),
+            "--norc".into(),
+            "-c".into(),
+            "trap 'echo WINCHED' WINCH; echo READY; while :; do sleep 0.05; done".into(),
+        ];
+        let (_sid, sock_path, _dir, handle) = spawn_serve_thread(cmd);
+
+        let mut leader = client_connect_with_retry(&sock_path);
+        let (r1, redraw) = do_client_handshake_keep_redraw(&mut leader);
+        assert!(r1.leader);
+        assert_eq!(
+            r1.window_size,
+            Some(crate::protocol::messages::ScreenWindowSize { rows: 24, cols: 80 })
+        );
+        read_until_contains(&mut leader, redraw, b"READY");
+
+        let mut viewer = client_connect_with_retry(&sock_path);
+        let r2 = handshake_as(&mut viewer, Mode::Ro);
+        assert_eq!(
+            r2.window_size,
+            Some(crate::protocol::messages::ScreenWindowSize { rows: 24, cols: 80 })
+        );
+
+        let mut no_cap = client_connect_with_retry(&sock_path);
+        send_control_frame(
+            &mut no_cap,
+            ControlMessage::HandshakeRequest(HandshakeRequest {
+                caps: MVP_CAPS
+                    .iter()
+                    .filter(|c| **c != "resize-notify-v1")
+                    .map(|c| c.to_string())
+                    .collect(),
+                mode: Mode::Ro,
+                exclusive: false,
+                detach_others: false,
+                token: None,
+            }),
+        );
+        match next_control(&mut no_cap) {
+            ControlMessage::HandshakeResponse(r) => {
+                assert!(!r.caps.iter().any(|c| c == "resize-notify-v1"));
+            }
+            other => panic!("expected HandshakeResponse, got {other:?}"),
+        }
+
+        send_control_frame(
+            &mut leader,
+            ControlMessage::Resize(crate::protocol::messages::Resize {
+                cols: 100,
+                rows: 30,
+            }),
+        );
+
+        // viewer: 通知より前に届いた出力に WINCHED が無いこと、通知の後に WINCHED が
+        // 来ることを見る。
+        let mut before_notify = Vec::new();
+        let notify = loop {
+            let f = Frame::decode_from(&mut viewer).expect("frame");
+            if f.ty == TYPE_RAW_DATA {
+                before_notify.extend(f.body);
+                continue;
+            }
+            match ControlMessage::decode_from(f.body.as_slice()).expect("decode") {
+                ControlMessage::ResizeNotify(n) => break n,
+                other => panic!("unexpected control before resize.notify: {other:?}"),
+            }
+        };
+        assert_eq!((notify.cols, notify.rows), (100, 30));
+        assert!(
+            !before_notify.windows(7).any(|w| w == b"WINCHED"),
+            "post-resize output must not precede resize.notify: {:?}",
+            String::from_utf8_lossy(&before_notify)
+        );
+        read_until_contains(&mut viewer, Vec::new(), b"WINCHED");
+
+        // leader 自身にも届く (attach 時の leader.notify 等は読み飛ばす)。
+        let leader_notify = loop {
+            match next_control(&mut leader) {
+                ControlMessage::ResizeNotify(n) => break n,
+                ControlMessage::LeaderNotify(_) | ControlMessage::ModeChange(_) => continue,
+                other => panic!("unexpected control on leader: {other:?}"),
+            }
+        };
+        assert_eq!((leader_notify.cols, leader_notify.rows), (100, 30));
+
+        // cap の無い client: status.query の応答より前に resize.notify が無い。
+        send_control_frame(
+            &mut no_cap,
+            ControlMessage::StatusQuery(crate::protocol::messages::StatusQuery {}),
+        );
+        match next_control(&mut no_cap) {
+            ControlMessage::StatusResponse(_) => {}
+            other => panic!("cap の無い client に通知が届いた: {other:?}"),
+        }
+
+        send_control_frame(
+            &mut leader,
+            ControlMessage::Kill(Kill {
+                signal: None,
+                wait: true,
+            }),
+        );
         let _ = handle.join().expect("daemon thread");
     }
 
@@ -3790,7 +3928,7 @@ mod tests {
         let _ = handle.join().expect("daemon thread");
     }
 
-    /// Phase 10: lock acquire は token を返し、mode.change(Locked) を全 client に broadcast。
+    /// lock acquire は token を返し、mode.change(Locked) を全 client に broadcast。
     #[test]
     fn serve_lock_acquire_grants_and_broadcasts_mode_change() {
         let (_sid, sock_path, _dir, handle) = spawn_serve_thread(long_running_cmd());
@@ -3853,7 +3991,7 @@ mod tests {
         let _ = handle.join().expect("daemon thread");
     }
 
-    /// Phase 10: 2 件目の lock acquire は Denied、state 変化なし。
+    /// 2 件目の lock acquire は Denied、state 変化なし。
     #[test]
     fn serve_lock_acquire_while_locked_returns_denied() {
         let (_sid, sock_path, _dir, handle) = spawn_serve_thread(long_running_cmd());
@@ -3923,7 +4061,7 @@ mod tests {
         let _ = handle.join().expect("daemon thread");
     }
 
-    /// Phase 10: lock release は token 一致で成功、mode.change(Rw) を broadcast。
+    /// lock release は token 一致で成功、mode.change(Rw) を broadcast。
     #[test]
     fn serve_lock_release_clears_state() {
         let (_sid, sock_path, _dir, handle) = spawn_serve_thread(long_running_cmd());
@@ -3992,7 +4130,7 @@ mod tests {
         let _ = handle.join().expect("daemon thread");
     }
 
-    /// Phase 10: leader が detach すると、次の rw client に cascade + leader.notify broadcast。
+    /// leader が detach すると、次の rw client に cascade + leader.notify broadcast。
     #[test]
     fn serve_leader_cascades_on_detach() {
         let (_sid, sock_path, _dir, handle) = spawn_serve_thread(long_running_cmd());
@@ -4049,7 +4187,7 @@ mod tests {
         let _ = handle.join().expect("daemon thread");
     }
 
-    /// Phase 10: 非 leader が resize すると error 返却、子 pty は変化しない。
+    /// 非 leader が resize すると error 返却、子 pty は変化しない。
     #[test]
     fn serve_non_leader_resize_gets_error() {
         let (_sid, sock_path, _dir, handle) = spawn_serve_thread(long_running_cmd());
@@ -4100,9 +4238,9 @@ mod tests {
         let _ = handle.join().expect("daemon thread");
     }
 
-    // ---- Phase 11: status.query ----
+    // ---- status.query ----
 
-    /// Phase 11: status.query は session 状態 (clients/leader/lock) を返す。
+    /// status.query は session 状態 (clients/leader/lock) を返す。
     #[test]
     fn serve_status_query_returns_current_state() {
         use crate::protocol::messages::StatusQuery;
@@ -4311,7 +4449,7 @@ mod tests {
         let _ = handle.join().expect("daemon thread");
     }
 
-    // ---- Phase 11b: tail.request ----
+    // ---- tail.request ----
 
     /// 次の control message frame を待ち、raw_data frame は skip して返す。
     fn next_control(s: &mut UnixStream) -> ControlMessage {
@@ -4344,7 +4482,7 @@ mod tests {
         }
     }
 
-    /// Phase 11b: tail.request(follow=false) は scrollback を 1 個の TailData +
+    /// tail.request(follow=false) は scrollback を 1 個の TailData +
     /// TailEnd(Eof) で返す。
     #[test]
     fn serve_tail_request_no_follow_dumps_buffer() {
@@ -4533,13 +4671,10 @@ mod tests {
         let _ = handle.join().expect("daemon thread");
     }
 
-    // ---- Phase 11c: wait.request 廃止 (DR-0006 §9 改訂) ----
-    // 旧 scrollback regex 経路の wait protocol layer は削除済。state-based
-    // wait は CLI 側で screen.snapshot.request を polling する形に再実装され、
-    // daemon protocol 層には wait 関連の message / handler / pending_waits は
-    // 残らない。
+    // wait は daemon protocol 層に message / handler を持たない (DR-0006 §9)。
+    // state-based wait は CLI 側で screen.snapshot.request を polling する。
 
-    /// Phase 11b: tail.request(follow=true) は subscription を TailFollow に
+    /// tail.request(follow=true) は subscription を TailFollow に
     /// 切り替え、以降の master 出力は TailData として届く。
     #[test]
     fn serve_tail_request_follow_switches_subscription() {
@@ -4621,9 +4756,9 @@ mod tests {
         let _ = handle.join().expect("daemon thread");
     }
 
-    // ---- Phase 12: byte bound backpressure ----
+    // ---- byte bound backpressure ----
 
-    /// deadline 付き thread join (= issue 2026-06-11、ignored test 用)。
+    /// deadline 付き thread join (= ignored test 用)。
     ///
     /// daemon serve thread を素の `JoinHandle::join` で待つと、serve が wedge した
     /// 場合に **無限ハング**する (= 2026-05-28 ubuntu CI で 6h timeout を観測した構造)。
@@ -4647,7 +4782,7 @@ mod tests {
         }
     }
 
-    /// Phase 12: client_buffer_bytes を超過すると当該 client は backpressure.disconnect
+    /// client_buffer_bytes を超過すると当該 client は backpressure.disconnect
     /// で切断され、socket は close される。他の client は影響を受けず通常動作。
     #[test]
     #[ignore = "yes(1) + 実 PTY を使うため負荷の高い環境で実行時間が伸びる。ローカル / CI とも `cargo test -- --ignored` で実行する"]
@@ -4747,7 +4882,7 @@ mod tests {
         .encode_to(&mut k)
         .expect("send kill");
         k.flush().expect("flush");
-        // 無限ハング防止 (= issue 2026-06-11): まさに本 test が CI で 6h hang した
+        // 無限ハング防止: まさに本 test が CI で 6h hang した
         // join 箇所。deadline 超過は fail で落とす (= ハングさせない)。
         let _ = join_with_deadline(handle, Duration::from_secs(30), "backpressure daemon serve");
     }
@@ -4787,7 +4922,7 @@ mod tests {
         drop(stuck);
     }
 
-    // ---- Round1 fixes: authorization / token / signal / silent skip ----
+    // ---- authorization / token / signal / silent skip ----
 
     #[test]
     fn constant_time_eq_basics() {
@@ -4852,7 +4987,7 @@ mod tests {
         );
     }
 
-    /// Round1 A1: Ro client が Kill を送ると mode.not-allowed エラーが返り、
+    /// Ro client が Kill を送ると mode.not-allowed エラーが返り、
     /// session は継続する。
     #[test]
     fn serve_ro_client_kill_rejected() {
@@ -4914,7 +5049,6 @@ mod tests {
     }
 
     /// DR-0012: 未知 signal name を Kill / Signal で送ると signal.invalid を返す。
-    /// (= 旧 Round1 A3 "signum=0 (POSIX probe) reject" を name-based に置換)
     #[test]
     fn serve_signal_unknown_name_rejected() {
         use crate::protocol::messages::Signal as ProtoSignal;
@@ -4954,7 +5088,7 @@ mod tests {
         let _ = handle.join().expect("daemon thread");
     }
 
-    /// Round1 A2: `expected_token` 設定時に token mismatch で handshake が拒否される。
+    /// `expected_token` 設定時に token mismatch で handshake が拒否される。
     #[test]
     fn serve_handshake_token_mismatch_rejected() {
         let dir = make_temp_socket_dir();
@@ -5016,12 +5150,9 @@ mod tests {
         let _ = handle.join().expect("daemon thread");
     }
 
-    // ---- Round2 fixes: regress confirmations ----
+    // ---- regression: lock / mode ----
 
-    // Round2 #1: 空 Text predicate reject 試験は wait protocol layer 削除に伴い廃止
-    // (DR-0006 §9 改訂、state-based wait に移行)。
-
-    /// Round2 #3: LockAcquire(wait=true) で holder ありの場合、
+    /// LockAcquire(wait=true) で holder ありの場合、
     /// **1 frame だけ** (LockResponse Denied) を返す (= Error と LockResponse の
     /// 2 frame だった旧版が直っているか確認)。
     #[test]
@@ -5094,7 +5225,7 @@ mod tests {
         let _ = handle.join().expect("daemon thread");
     }
 
-    /// Round2 #6: RwNoLeader client が Kill を送ると mode.not-allowed エラー。
+    /// RwNoLeader client が Kill を送ると mode.not-allowed エラー。
     #[test]
     fn serve_rw_no_leader_kill_rejected() {
         let (_sid, sock_path, _dir, handle) = spawn_serve_thread(long_running_cmd());
@@ -5153,7 +5284,7 @@ mod tests {
         let _ = handle.join().expect("daemon thread");
     }
 
-    /// R4-C9: 自己 LockAcquire は idempotent — 同じ client が既に lock を保持している
+    /// 自己 LockAcquire は idempotent — 同じ client が既に lock を保持している
     /// 状態で再度 LockAcquire を送ると、Denied ではなく Acquired を返し、token は
     /// 初回と同じものを返す (= 新発行しない)。mode.change broadcast は発生しない。
     #[test]
@@ -5225,7 +5356,7 @@ mod tests {
         // (= state 変化が無いので broadcast 不要。s1 自身も Locked → Locked への
         //   no-op broadcast を受けない。read_timeout で何も来ないことを検証。)
         //
-        // R4-H5: timeout は 500ms に緩めた (旧 100ms)。CI 高負荷時に daemon の
+        // timeout は 500ms に緩めた (旧 100ms)。CI 高負荷時に daemon の
         // broadcast 処理が遅れた場合に false-pass する可能性を減らすため。
         // 待ち時間が増えても、broadcast が来なければ test 全体に与える影響は
         // 500ms 程度。
@@ -5255,7 +5386,7 @@ mod tests {
         let _ = handle.join().expect("daemon thread");
     }
 
-    /// R4-C7: Mode::Ro client が LockAcquire を送ると mode.not-allowed エラーを返し、
+    /// Mode::Ro client が LockAcquire を送ると mode.not-allowed エラーを返し、
     /// session 全体が Locked 化しない (= session DoS を防ぐ)。
     #[test]
     fn serve_ro_client_lock_acquire_rejected() {
@@ -5308,7 +5439,7 @@ mod tests {
         // 起きていない) ことを確認する。s1 の read_timeout で何も来ないことを
         // 確認 (Frame::decode が EWOULDBLOCK で error)。
         //
-        // R4-H5: timeout は 500ms に緩めた (旧 100ms)。CI 高負荷時に daemon の
+        // timeout は 500ms に緩めた (旧 100ms)。CI 高負荷時に daemon の
         // broadcast 処理が遅れた場合に false-pass する可能性を減らすため。
         s1.set_read_timeout(Some(Duration::from_millis(500)))
             .expect("set read_timeout");
@@ -5336,7 +5467,7 @@ mod tests {
         let _ = handle.join().expect("daemon thread");
     }
 
-    /// R4-C3: slow-loris client (= handshake.request を送らずに socket を開きっぱなし
+    /// slow-loris client (= handshake.request を送らずに socket を開きっぱなし
     /// にする悪意 client) が居ても、他の正規 client は handshake を完了できる。
     ///
     /// 旧実装 (`accept_new_client` を `serve_loop` 内で同期 blocking) ではこの
@@ -6211,6 +6342,95 @@ mod tests {
         assert!(state.is_upgrade_pending());
     }
 
+    /// daemon が SIGCONT を受けた時の「子が止まっていれば起こす」確認は、子の終了の報告を
+    /// 消費しない。SIGCONT の処理と子の終了が重なった時 (= 確認の時点で子が既に終わっていて
+    /// zombie になっている) に終了の報告を取ってしまうと、serve_loop の後段の
+    /// `waitpid` は ECHILD になり、子が生きている扱いのまま master の EOF を 5ms ごとに
+    /// 読み続けて daemon が終わらない (= 子の exit code も失う)。SIGCONT は外から daemon に
+    /// 送れる (`kill -CONT <daemon-pid>`) ので、子の終了と重なりうる。
+    ///
+    /// 終わった子 (zombie) を用意して SIGCONT を処理させ、その後も子の終了を `waitpid`
+    /// で回収できることを見る。
+    #[test]
+    fn sigcont_check_does_not_consume_the_exit_of_a_finished_child() {
+        let mut spawned = std::process::Command::new("/usr/bin/true")
+            .spawn()
+            .expect("spawn true");
+        let child = Pid::from_raw(spawned.id() as i32);
+        // 子が終わって zombie になるまで待つ (報告は消費しない)。
+        crate::sys::procstate::wait_exit_nowait(child.as_raw()).expect("waitid");
+
+        let state = SessionState::default();
+        let lifecycle = ChildLifecycle::default();
+        let config = DaemonConfig::new(
+            "t",
+            std::path::PathBuf::from("/tmp/t.sock"),
+            vec!["cmd".into()],
+        );
+        let outcome = handle_suspend_signals(
+            &[Signal::SIGCONT as i32 as u8],
+            child,
+            &config,
+            &lifecycle,
+            &state,
+        );
+        assert!(outcome.is_none());
+        assert_eq!(
+            waitpid(child, Some(WaitPidFlag::WNOHANG)),
+            Ok(WaitStatus::Exited(child, 0)),
+            "SIGCONT の確認が子の終了の報告を消費した"
+        );
+        // std の Child にも回収済みを伝える必要は無い (wait は ECHILD を無視して終わる)。
+        let _ = spawned.try_wait();
+    }
+
+    /// 上の対: SIGCONT の確認は、止まっていてまだ latch に載っていない子 (= 停止の報告が
+    /// wait queue に残っている) を見つけて起こす (「daemon が止まっている間に子が止まり、
+    /// daemon に CONT が来た」順序で SIGCHLD と SIGCONT が同じ drain に入るケース)。報告は
+    /// 覗くだけなので、後段の `waitpid(WUNTRACED)` も停止を観測できる。
+    #[test]
+    fn sigcont_check_wakes_a_stopped_child_not_yet_latched() {
+        let mut spawned = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let child = Pid::from_raw(spawned.id() as i32);
+        nix::sys::signal::kill(child, Signal::SIGSTOP).expect("SIGSTOP");
+        assert_eq!(
+            crate::sys::procstate::wait_stopped_nowait(child.as_raw()).expect("waitid"),
+            libc::CLD_STOPPED
+        );
+
+        let state = SessionState::default();
+        let lifecycle = ChildLifecycle::default();
+        let config = DaemonConfig::new(
+            "t",
+            std::path::PathBuf::from("/tmp/t.sock"),
+            vec!["cmd".into()],
+        );
+        assert!(!lifecycle.is_stopped(), "前提: latch はまだ立っていない");
+        let outcome = handle_suspend_signals(
+            &[Signal::SIGCONT as i32 as u8],
+            child,
+            &config,
+            &lifecycle,
+            &state,
+        );
+        assert!(outcome.is_none());
+
+        // 起こされたことを kernel の process state で見る (SIGCONT の反映を待つ上限は 5 秒)。
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while crate::sys::procstate::is_stopped(child.as_raw()) != Some(false) {
+            assert!(
+                Instant::now() < deadline,
+                "SIGCONT の確認が止まった子を起こさなかった"
+            );
+            std::thread::yield_now();
+        }
+        let _ = spawned.kill();
+        let _ = spawned.wait();
+    }
+
     /// handshake の応答と attach の最初の redraw は 1 組: redraw が `client_buffer_bytes` より
     /// 大きくても、新しい client は attach できる (応答を積んだ後の queue に上限の判定をすると、
     /// 新しい client が attach 直後に overflow で切られる)。
@@ -6720,7 +6940,7 @@ mod tests {
         resp
     }
 
-    /// R5-H2: `MAX_PENDING_HANDSHAKES` と `MAX_CLIENTS_PER_DAEMON` は **独立 cap**
+    /// `MAX_PENDING_HANDSHAKES` と `MAX_CLIENTS_PER_DAEMON` は **独立 cap**
     /// であり、attached client が attach 上限に達していても新規 handshake は
     /// `MAX_PENDING_HANDSHAKES` 個まで受け付けられる (= pending 段階の枠は別管理)。
     ///
@@ -6929,8 +7149,8 @@ mod tests {
     /// 同 marker は visible (= 通常の dump) には含まれないことを確認する。
     ///
     /// 設計検証: DR-0013 §8 + §8 Update で「rows-base scrollback ring を Phase C で
-    /// 配線」とされた scrollback layer の機能配線テスト。peer issue
-    /// (= claude TUI で長文応答が visible からスクロールアウト) の use case が
+    /// 配線」とされた scrollback layer の機能配線テスト。利用側から挙がった
+    /// use case (= claude TUI で長文応答が visible からスクロールアウト) が
     /// scrollback layer 経由で解決できることをエンドツーエンドで保証する。
     #[test]
     fn serve_screen_dump_scrollback_text_plain_returns_old_marker() {
@@ -7240,7 +7460,7 @@ mod tests {
 
     // === DR-0016 Phase 4 配線 unit tests ===
 
-    /// DR-0016 §3 §M1: `sig_num_to_name` は nix 既知 signal を canonical 名で返す。
+    /// DR-0016 §3: `sig_num_to_name` は nix 既知 signal を canonical 名で返す。
     #[test]
     fn sig_num_to_name_returns_canonical_name_for_known_signal() {
         let tstp = nix::sys::signal::Signal::SIGTSTP as i32;

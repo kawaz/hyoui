@@ -308,8 +308,8 @@ impl TokenGeneration {
 
     /// 残り寿命が `ttl_ms` の半分以上あるか (決定 5 の「access は据え置く」)。
     ///
-    /// 据え置きが複数タブで 1 本の access を共有する土台になる
-    /// (reference `multi-tab-token-refresh` のサーバ側手順)。
+    /// 据え置きが複数タブで 1 本の access を共有する土台になる (クライアント側の
+    /// 排他ロックが取りこぼした分の保険)。
     pub fn has_half_life_left(&self, now_ms: u64, ttl_ms: u64) -> bool {
         self.expires_at_ms.saturating_sub(now_ms) * 2 >= ttl_ms
     }
@@ -730,8 +730,7 @@ mod tests {
 
     #[test]
     fn access_is_held_until_half_its_life_is_gone() {
-        // reference `multi-tab-token-refresh` のサーバ側手順。据え置きが
-        // 複数タブで 1 本の access を共有する土台になる。
+        // 据え置きが複数タブで 1 本の access を共有する土台になる。
         let now = 1_000_000;
         let mut record = family(now);
         record.rotate_refresh("refresh-2".to_string(), || "access-new".to_string(), now);

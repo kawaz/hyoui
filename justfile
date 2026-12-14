@@ -1,10 +1,6 @@
 # hyoui justfile
 #
-# Canonical task runner. VCS 操作 (clean check / diff / commit / push) と翻訳ペア
-# 鮮度チェックは `bump-semver vcs` サブコマンドに委譲して jj/git 透過化。
-# kawaz/bump-semver・kawaz/claude-gh-monitor の justfile と同じ流儀。
-#
-# Taskfile.pkl は残置 (pkf 運用は廃止だが file としては残す)。
+# lint / test / build の正本。CI も手元も `just ci` を入口にして、検査の範囲を一致させる。
 #
 # 宣言順は意図的 = 利用頻度の高い recipe を上に並べ、`just --list` / `default` で目立たせる。
 
@@ -13,6 +9,9 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 set script-interpreter := ["bash", "-euo", "pipefail"]
 
 set positional-arguments
+
+# 開発の作業場にだけ置く recipe (版上げ・push・公開の手順)。ファイルが無ければ読み飛ばす。
+import? 'dev.just'
 
 # default behaviour: alias for `list`
 default: list
@@ -45,7 +44,7 @@ lint-unsafe:
 # lint-rust + lint-unsafe
 lint: lint-rust lint-unsafe
 
-# assets の JS を node の test runner で回す (DR-0036 W2-5)。
+# assets の JS を node の test runner で回す (DR-0036 決定 5)。
 #
 # 対象は `crates/hyoui-web/tests/js/`。ここが見るのは複数タブの協調 core
 # (`assets/auth-share.js`) の 7 性質で、実ブラウザでの通しは playwright が見る
@@ -66,8 +65,12 @@ test-js:
 # 打ち切り、job 全体の timeout (cancelled) でなくそのテストの失敗として出すため。
 # nextest 未導入のローカルは `cargo test` に落とす。CI (CI=true) で nextest が無いのは
 # 打ち切りが無効になる事故なので fail させる。doctest は nextest 非対応なので別途実行。
+#
+# 終わった時 (成功でも失敗でも) に、test が sockat の置き場に残した物を消す
+# (`crates/hyoui/examples/sockat-sweep.rs`)。片付けの失敗は test の結果に影響させない。
 [script]
 test *ARGS: lint test-js
+    trap 'cargo run --quiet -p hyoui --example sockat-sweep || true' EXIT
     if cargo nextest --version >/dev/null 2>&1; then
         cargo nextest run --workspace --no-fail-fast "$@"
         cargo test --workspace --doc
@@ -90,68 +93,14 @@ run *ARGS: build
 # lint + test + build (CI entry point)
 ci: lint test build
 
-# ---------- gates (push の内部、利用者が直接叩くことほぼなし) ----------
+# ---------- release notes ----------
 
-# working copy が clean (= @ が empty change) であることを検証
-[private]
-ensure-clean:
-    bump-semver vcs is clean
-
-# 翻訳ペア (README-ja.md ↔ README.md, docs/DESIGN-ja.md ↔ docs/DESIGN.md 等) の鮮度チェック。
-# FROM = ja 版 (source、日本語で先に書く)、TO = $1/$2.md (en 版、derived)。
-# en 版が ja 版より古いと fail。canonical (bump-semver / claude-gh-monitor) と同じ glob 規約。
-[private]
-check-outdated-translations: ensure-clean
-    bump-semver vcs outdated 'glob:**/*-ja.md' '$1/$2.md'
-
-# crates/ の src が main@origin から変わっているのに Cargo.toml の version が
-# 上がっていなければ fail。
-# bump-semver vcs diff の exit code:
-#   0 = 対象 path に変更なし → bump 不要
-#   1 = 変更あり → version bump 済みかチェックに進む
-#   その他 = VCS error (main@origin 未 track 等)
-[private]
-check-version-bumped:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    rc=0
-    bump-semver vcs diff -q main@origin -- crates/hyoui/src/ crates/hyoui-cli/src/ || rc=$?
-    case "$rc" in
-      0) exit 0 ;;
-      1) ;;
-      *) echo "ERROR: bump-semver vcs diff failed (rc=$rc). main@origin が track されていない可能性。先に 'jj git fetch' / 'git fetch' を試してください" >&2; exit 1 ;;
-    esac
-    bump-semver compare gt Cargo.toml vcs:main@origin:Cargo.toml --no-hint && exit 0
-    echo 'ERROR: crates/ の src が変わっているが Cargo.toml version 未 bump。"just bump-version" を実行してください' >&2
-    exit 1
-
-# ---------- release flow ----------
-
-# Cargo.toml workspace.package.version を bump (default: patch) し、
-# workspace 内 path 依存の version 制約も同期して Release commit を作る。
+# CHANGELOG.md から、指定した見出し (版番号、または Unreleased) の節の本文を出力する。節が無いか本文が空なら失敗する。
 [script]
-bump-version level="patch": ensure-clean
-    new_version=$(bump-semver "$1" Cargo.toml --write --no-hint)
-    # workspace 内 path 依存の version 制約も同期 (例: hyoui-cli が hyoui を参照)。
-    # `version = "X.Y"` 形式 (semver major.minor の short form) のみ更新する。
-    # `version = "X.Y.Z"` 等の full pin や `>=X.Y` は変えない (= 意図ある制約は保持)。
-    new_minor=$(printf '%s' "$new_version" | perl -ne 'print "$1.$2" if /^(\d+)\.(\d+)\.\d+/')
-    for f in crates/*/Cargo.toml; do
-      perl -i -pe 'BEGIN{$v=shift @ARGV} s/(path\s*=\s*"\.\.\/[^"]+"\s*,\s*version\s*=\s*")\d+\.\d+(")/$1$v$2/g' \
-        "$new_minor" "$f"
-    done
-    # cargo check で Cargo.lock を再生成 (workspace 全体)
-    cargo check --workspace --offline >/dev/null 2>&1 || cargo check --workspace >/dev/null
-    # Cargo.toml + crates/*/Cargo.toml + Cargo.lock を一括 commit (--staged = 全 dirty)
-    bump-semver vcs commit -m "Release v${new_version}" --staged
-    echo "Version: -> ${new_version}"
-
-# push to origin/main with gates
-push: ensure-clean ci check-outdated-translations check-version-bumped
-    bump-semver vcs push --branch main --jj-bookmark-auto-advance
-
-# ---------- utility ----------
-
-# 現在の version を表示 (Cargo.toml workspace.package.version)
-version:
-    @bump-semver get Cargo.toml --no-hint
+changelog version:
+    body=$(awk -v heading="## [$1]" 'index($0, heading) == 1 { inside = 1; next } /^## \[/ { inside = 0 } inside' CHANGELOG.md)
+    if [ -z "${body//[[:space:]]/}" ]; then
+        echo "error: CHANGELOG.md に \"## [$1]\" の節が無いか、本文が空 (見出しと変更点を書く)" >&2
+        exit 1
+    fi
+    printf '%s\n' "$body"

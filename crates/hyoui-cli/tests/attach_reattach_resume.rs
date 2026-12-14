@@ -10,7 +10,6 @@
 mod common;
 
 use std::io;
-use std::os::unix::net::UnixListener;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -25,7 +24,7 @@ fn hyoui_bin() -> std::path::PathBuf {
 fn run_case(mode: Mode, child_stopped: bool, on_child_suspend: Option<&str>) -> bool {
     let temp = TempDir::new().expect("tempdir");
     let socket = temp.path().join("daemon.sock");
-    let listener = UnixListener::bind(&socket).expect("bind mock daemon");
+    let listener = sockat::bind(&socket).expect("bind mock daemon");
 
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("accept attach client");
@@ -50,6 +49,7 @@ fn run_case(mode: Mode, child_stopped: bool, on_child_suspend: Option<&str>) -> 
             leader: mode == Mode::Rw,
             mode,
             child_stopped,
+            window_size: None,
         });
         let body = response.encode_to_vec().expect("encode handshake response");
         Frame::cbor_control(body)

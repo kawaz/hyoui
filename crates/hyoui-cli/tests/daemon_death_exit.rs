@@ -1,4 +1,4 @@
-//! issue 2026-06-11 優先1: daemon 死亡時の attach client exit code semantics の e2e。
+//! daemon 死亡時の attach client exit code semantics の e2e。
 //!
 //! `RunOutcome` 分解により、attach client の終了原因が exit code に反映される:
 //! - daemon が予期せず消滅 (= kill -9) → 非 0 (= 9) + stderr 警告 (ConnectionLost)

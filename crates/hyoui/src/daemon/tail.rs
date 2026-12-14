@@ -29,7 +29,7 @@ use crate::scrollback::Scrollback;
 use super::broadcast::{ClientHandle, Subscription, instant_to_epoch_ms, send_control};
 use super::session::RelayOutcome;
 
-/// `tail.request` を処理する (Phase 11)。
+/// `tail.request` を処理する。
 ///
 /// 流れ:
 /// 1. since_ms / last_bytes でフィルタした bytes を scrollback から取り出す

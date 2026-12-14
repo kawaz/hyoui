@@ -554,6 +554,29 @@ pub enum ServerFrame {
         /// この接続が resize leader か。
         leader: bool,
     },
+    /// session の PTY の現在の寸法 (DR-0044)。
+    ///
+    /// **接続直後に 1 回 (`attach.info` の直後) と、寸法が変わるたびに届く。** browser
+    /// から見るとこの 1 種類で「今の PTY の大きさ」が分かる。接続直後の値は daemon の
+    /// handshake 応答の寸法で、変化は daemon の `resize.notify` (CBOR) の寸法を写す。`attach.info`
+    /// と同じ「接続直後と変化のたびに今の状態を送る」frame なので `<noun>.info` と名付ける。
+    ///
+    /// **順序の保証**: この frame は、寸法が変わった後に子が出した出力 (binary frame)
+    /// より前に届く。受けた側は grid を変えてから後続の binary を描けばよい。接続直後の
+    /// 値も、attach 復元の画面 (最初の binary frame) より前に届く。
+    ///
+    /// daemon が寸法を返さなかった (= 寸法を載せない daemon) 時は接続直後の frame を
+    /// 送らない。追従できるかは `hello.caps` に `resize-notify-v1` があるかで分かる。
+    ///
+    /// browser の `resize` の結果でもこの frame は届く (寸法が変わった時、`resize.result` より
+    /// 前)。値は daemon が丸めた後の寸法で、要求した値と違うことがある。
+    #[serde(rename = "resize.info")]
+    ResizeInfo {
+        /// 列数。
+        cols: u16,
+        /// 行数。
+        rows: u16,
+    },
     /// `resize` への応答。
     #[serde(rename = "resize.result")]
     ResizeResult {
@@ -787,6 +810,20 @@ mod tests {
                 leader: false,
             },
             json!({"kind": "attach.info", "mode": "rw-no-leader", "leader": false}),
+        );
+    }
+
+    /// DR-0044: `resize.info` は kind + cols + rows の 3 key だけ。`requestId` を
+    /// 持たない (= 要求への応答ではなく、接続直後と寸法の変化のたびに届く状態の通知)。
+    /// browser の `resize` 要求と同じ `cols` / `rows` の名前で、値は u16 の数値。
+    #[test]
+    fn server_frame_resize_info_golden() {
+        golden(
+            &ServerFrame::ResizeInfo {
+                cols: 120,
+                rows: 40,
+            },
+            json!({"kind": "resize.info", "cols": 120, "rows": 40}),
         );
     }
 

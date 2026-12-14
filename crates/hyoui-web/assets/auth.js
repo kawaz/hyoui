@@ -180,7 +180,7 @@
 
     const accessListeners = new Set();
 
-    // **拒否された時の順序** (reference 手順 4): 他タブの値 → ロック付き refresh →
+    // **拒否された時の順序**: 他タブの値 → ロック付き refresh →
     // 再認証。backoff ループには入らない。
     async function acquire(rejected) {
       try {
@@ -411,7 +411,11 @@
         const code = document.createElement('input');
         code.type = 'text';
         code.inputMode = 'numeric';
-        code.autocomplete = 'one-time-code';
+        code.pattern = '[0-9]*';
+        // Design rationale: `one-time-code` は OS / パスワードマネージャが届いた OTP を
+        // 自動入力する合図。このコードはホストの画面から人が転記するものなので、反応させず
+        // 数字キーボードだけ出す。
+        code.autocomplete = 'off';
         code.maxLength = 6;
         code.className = 'auth-code';
         code.setAttribute('aria-label', '6 桁のコード');

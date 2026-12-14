@@ -1,7 +1,7 @@
 //! `tests/common/pty.rs` の `HyouiTestRunner` / `SpawnedHyoui` が
 //! 実際に動くかどうかの最小 smoke test (DR-0014 §マトリクス検証 base)。
 //!
-//! 軸 1/2 検証本体は別 task (#32) で書く。本 file は **harness 自体の動作確認**
+//! jobcontrol 2 軸 (DR-0001) の検証は別の test が受け持つ。本 file は **harness 自体の動作確認**
 //! に専念し、test 1 件のみ:
 //!
 //! - `hyoui run -- /bin/echo hello` を PTY 内で起動
@@ -27,11 +27,11 @@ use common::pty::HyouiTestRunner;
 ///
 /// 既存 558+ test の regression なし + 新規 harness の生 round-trip 検証。
 ///
-/// DR-0015 Task 22 (linger pattern) で socket race、Task 25 で handshake →
-/// SessionExitNotify の writer flush race を順次緩和。Task 27 stdin pipe 化で
-/// daemon 起動 timing が変わり CI macOS で handshake race 再発、再 ignore。
-/// ローカル macOS では pass、CI のみ偶発失敗 = timing 由来。
-#[ignore = "DR-0015 Task 28 待ち: stdin pipe + linger + handshake の CI race 統合解析"]
+/// DR-0015 の構成で起きる socket の race (linger pattern で緩和) と、handshake →
+/// SessionExitNotify の writer flush の race は緩和済み。stdin を pipe にしたことで
+/// daemon 起動の timing が変わり、CI の macOS で handshake の race が再発している。
+/// ローカル macOS では pass し、CI でだけ偶発的に落ちる (= timing 由来)。
+#[ignore = "CI の macOS で、即 exit する子 (/bin/echo) と daemon 起動・handshake の timing の race が起きて偶発的に落ちる。stdin の pipe・linger・handshake が絡む race の原因を解析し終えるまで走らせない"]
 #[test]
 fn smoke_hyoui_run_echo() {
     let runner = HyouiTestRunner::new();

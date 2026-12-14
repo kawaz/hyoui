@@ -560,7 +560,7 @@ mod tests {
     fn unresponsive_listener_is_no_response_and_kept() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("unresponsive.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let listener = sockat::bind(&path).unwrap();
         let (release, wait_for_release) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             let (_stream, _) = listener.accept().unwrap();
@@ -581,7 +581,7 @@ mod tests {
     fn closed_listener_is_error_not_no_response() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("closed.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let listener = sockat::bind(&path).unwrap();
         let worker = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             drop(stream);
@@ -598,7 +598,7 @@ mod tests {
     fn stale_socket_is_removed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("dead.sock");
-        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        drop(sockat::bind(&path).unwrap());
         std::fs::File::create(path.with_extension("lock")).unwrap();
         assert!(matches!(query_status(&path), StatusQueryResult::Gone));
         assert!(!path.exists());
@@ -609,7 +609,7 @@ mod tests {
     fn socket_without_lock_is_preserved() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("old.sock");
-        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        drop(sockat::bind(&path).unwrap());
         assert!(matches!(
             query_status(&path),
             StatusQueryResult::Stale { .. }
@@ -967,7 +967,10 @@ mod tests {
             None,
         )
         .unwrap();
-        let addr = UnixAddr::new(path.as_path()).unwrap();
+        // backlog を指定したいので bind は nix で行い、$TMPDIR が長くても届くよう
+        // パスは sockat の短い綴りを渡す (DR-0041 決定 5)。
+        let spelled = sockat::resolve_for_bind(&path, Default::default()).unwrap();
+        let addr = UnixAddr::new(spelled.path.as_path()).unwrap();
         nix::sys::socket::bind(std::os::fd::AsRawFd::as_raw_fd(&listener), &addr).unwrap();
         nix::sys::socket::listen(&listener, Backlog::new(1).unwrap()).unwrap();
 

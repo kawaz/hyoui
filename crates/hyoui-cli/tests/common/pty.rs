@@ -44,7 +44,7 @@ fn hyoui_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_hyoui"))
 }
 
-/// 子プロセス helper の実行に deadline を被せる (= issue 2026-06-11)。
+/// 子プロセス helper の実行に deadline を被せる。
 ///
 /// `hyoui screen dump` / `hyoui status` 等の CLI helper は client 側 socket read
 /// timeout が未配線 (= 別 task)。daemon が wedge していると `Command::output()` が
@@ -122,7 +122,7 @@ pub struct PrivateCtty {
     _slave: std::os::fd::OwnedFd,
 }
 
-/// deadline 付き thread join (= issue 2026-06-11)。
+/// deadline 付き thread join。
 ///
 /// daemon serve 等を `std::thread::spawn` した test が素の `JoinHandle::join` を
 /// 呼ぶと、daemon が wedge した場合に **無限ハング**する (= 2026-05-28 に ubuntu CI
@@ -193,8 +193,8 @@ impl HyouiTestRunner {
     /// hyoui-cli を spawn する。
     ///
     /// `TIOCSWINSZ` を一度も呼ばない PTY を再現するための harness (= CI harness /
-    /// `script -q /dev/null` / `pty.openpty()` 経由の起動、issue 2026-06-11 /
-    /// 2026-07-30)。通常の test は [`Self::spawn_hyoui`] を使う。
+    /// `script -q /dev/null` / `pty.openpty()` 経由の起動)。
+    /// 通常の test は [`Self::spawn_hyoui`] を使う。
     pub fn spawn_hyoui_unsized_pty(&self, session: &str, args: &[&str]) -> SpawnedHyoui {
         self.spawn_hyoui_inner(session, args, None, None)
     }
@@ -434,7 +434,7 @@ impl SpawnedHyoui {
     /// PTY master に今読める bytes があれば全部読んで `output_buf` に蓄積する
     /// (= 非ブロッキング pump)。読んだ byte 数を返す。
     ///
-    /// **用途 (= issue 2026-06-11)**: 子 (hyoui attach) が `tcsetattr(TCSAFLUSH)`
+    /// **用途**: 子 (hyoui attach) が `tcsetattr(TCSAFLUSH)`
     /// 等で「外側端末への出力 drain」を待つ場面で、master を誰も読まないと子が
     /// ioctl で永久ブロックする (= 実端末なら端末エミュレータが常時読むので
     /// 起きない、test 環境特有の相互待ち)。process state を ps で poll する
@@ -477,7 +477,7 @@ impl SpawnedHyoui {
     /// hyoui-cli (= 自プロセス) が exit するのを deadline まで待ち、exit code を返す。
     ///
     /// `hyoui run` / `hyoui attach` は exec で attach client に化けるので、本 pid を
-    /// reap すれば attach client の exit code が取れる (= issue 2026-06-11 優先1 の
+    /// reap すれば attach client の exit code が取れる (= daemon 消滅時などの
     /// exit code semantics 検証用)。
     ///
     /// 戻り値:
@@ -543,7 +543,7 @@ impl SpawnedHyoui {
     pub fn screen_dump(&self, _session: &str) -> std::io::Result<Vec<u8>> {
         let socket_arg = format!("--socket={}", self.socket.display());
         // CLI helper には socket read timeout が無い (= 別 task)。wedged daemon で
-        // test がハングしないよう deadline 付き実行 (= issue 2026-06-11)。
+        // test がハングしないよう deadline 付き実行。
         let out = capture_with_deadline(
             Command::new(hyoui_bin())
                 .args(["screen", "dump", &socket_arg, "--format=ansi"])
@@ -565,7 +565,7 @@ impl SpawnedHyoui {
     /// `hyoui status --socket=<sock>` の stdout を取得する (= daemon が listen 中の前提)。
     pub fn status_text(&self) -> std::io::Result<String> {
         let socket_arg = format!("--socket={}", self.socket.display());
-        // deadline 付き実行: screen_dump と同理由 (= issue 2026-06-11)。
+        // deadline 付き実行: screen_dump と同理由。
         let out = capture_with_deadline(
             Command::new(hyoui_bin())
                 .args(["status", &socket_arg])
@@ -588,7 +588,7 @@ impl SpawnedHyoui {
     /// stdout を取得する (= viewport サイズの実測用)。
     pub fn screen_snapshot_text(&self) -> std::io::Result<String> {
         let socket_arg = format!("--socket={}", self.socket.display());
-        // deadline 付き実行: status_text と同理由 (= issue 2026-06-11)。
+        // deadline 付き実行: status_text と同理由。
         let out = capture_with_deadline(
             Command::new(hyoui_bin())
                 .args([
@@ -664,7 +664,7 @@ impl SpawnedHyoui {
     /// 別 session に fork し、自身は `attach` に exec する。子 PTY を STOPPED の
     /// まま放置すると (= follow test の self-stop シナリオ)、session leader が
     /// controlling tty cleanup で exit しきれず `child.wait()` が **無限 block** する
-    /// (= issue 2026-06-11 のハング根因)。そこで:
+    /// (= test のハングの根因)。そこで:
     ///   1. session subtree (daemon / 子) を `find_descendants` で列挙し、
     ///      **SIGCONT → SIGKILL** で起こしてから確実に殺す (= stopped child を残さない)。
     ///   2. 最終 reap は blocking `wait()` ではなく `try_wait` を deadline 付き poll で

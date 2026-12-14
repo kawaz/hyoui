@@ -254,11 +254,10 @@ fn child_stopped_notice(session_id: &str, rows: u16) -> String {
 
 /// child action menu の項目 (DR-0032 §2 のメニュー項目表)。
 ///
-/// キーバインドは DR が後続 issue にした部分。**1 項目 = 1 mnemonic 文字**の最小形を
+/// キーバインドは DR-0032 が決めずに残した部分。**1 項目 = 1 mnemonic 文字**の最小形を
 /// 採る (= 番号割当やカーソル移動より実装が小さく、画面に出す文字がそのまま押す
-/// キーになるので説明が要らない)。Esc に加えて `q` を閉じるキーにするのは、子が
-/// kitty keyboard protocol を有効化している場面で Esc が `CSI 27 u` に符号化されて
-/// 単独 `0x1b` として届かなくなるため (= 平文 letter の逃げ道を残す)。
+/// キーになるので説明が要らない)。Esc は Resume の alias とし、「閉じるだけ」の
+/// キーは持たない ([`menu_action_for_input`] 参照)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuAction {
     /// 子を起こす (= 継続系)。
@@ -286,7 +285,7 @@ fn menu_action_for_input(chunk: &[u8]) -> Option<MenuAction> {
     let [b] = chunk else {
         return None;
     };
-    // Esc は「子を起こして戻る」= Resume の alias (kawaz 裁定 2026-07-30 m42)。
+    // Esc は「子を起こして戻る」= Resume の alias (kawaz 裁定 2026-07-30)。
     // menu は子の停止をきっかけに出るので、Esc = その停止の取り消しが最も自然。
     // resume は menu 内で一番安全な操作なので、反射キーに割り当てても事故にならない。
     if *b == 0x1b {
@@ -299,7 +298,7 @@ fn menu_action_for_input(chunk: &[u8]) -> Option<MenuAction> {
         b'i' => Some(MenuAction::Sigint),
         b'h' => Some(MenuAction::Sighup),
         b'k' => Some(MenuAction::Sigkill),
-        // 「閉じるだけ」の項目は持たない (kawaz 裁定 2026-07-30 m41): 子が停止中で
+        // 「閉じるだけ」の項目は持たない (kawaz 裁定 2026-07-30): 子が停止中で
         // 入力の受け手がいない以上、menu を畳んで通常状態に戻すだけの操作に意味が
         // ない。上記以外の打鍵はすべて無視して破棄する (= select_on_demand の
         // プロンプトと同じ方針)。menu の解除は「項目を選ぶ」か「子が外部要因で
@@ -311,7 +310,7 @@ fn menu_action_for_input(chunk: &[u8]) -> Option<MenuAction> {
 /// child action menu の表示行 (DR-0032 §2、上から順に描く)。
 ///
 /// 継続系 / 終了系の 2 グループを見出し付きで分ける (= 区分基準は「子を終わらせるか」)。
-// 分類と並びは kawaz 裁定 (2026-07-30 r92 m18/m42/m43) の UX 視点:
+// 分類と並びは kawaz 裁定 (2026-07-30) の UX 視点:
 // 「脱出 (client の操作) = child から離れる」と「子への操作」の 2 群。
 // 「子に何が起きるか (継続/終了)」では分類しない。
 const MENU_LINES: &[&str] = &[
@@ -415,7 +414,7 @@ fn ctrlz_guard_poll_timeout(guard: &CtrlzGuard, now: std::time::Instant) -> Poll
 }
 
 /// 入力の `poll(2)` revents が「EOF 相当 (= もう読めない)」を意味するか判定する
-/// (= C-1: POLLNVAL/POLLERR/POLLHUP 取りこぼし対策。入力端末が閉じた / hangup した時、
+/// (= POLLNVAL/POLLERR/POLLHUP 取りこぼし対策。入力端末が閉じた / hangup した時、
 /// library から pipe 等を入力に渡した時に効く)。
 ///
 /// `POLLIN` 単独は通常の読み取り readiness なので EOF 相当ではない (= read で 0 を
@@ -453,8 +452,7 @@ fn input_revents_is_eof(revents: PollFlags) -> bool {
 /// hang するより明示エラーで上に伝える)。
 pub const RAW_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// detach で attach を畳む直前に外側端末へ吐く「安全側固定 reset シーケンス」
-/// (= issue 2026-06-11 / 2026-07-24 H4)。
+/// detach で attach を畳む直前に外側端末へ吐く「安全側固定 reset シーケンス」。
 ///
 /// client は daemon の screen state を持たないため、解除すべきモードを screen state
 /// から導出できない。そこで tmux / screen 等の先行実装が detach / suspend 時に吐く
@@ -516,7 +514,7 @@ impl Default for AttachOptions {
     }
 }
 
-/// `ClientConnection::run` の終了種別 (= issue 2026-06-11 優先1)。
+/// `ClientConnection::run` の終了種別 (入力 EOF と socket EOF を別 outcome に分ける)。
 ///
 /// 旧実装は `Ok(None)` に「自発 detach」と「予期しない socket 喪失 (= daemon
 /// 消滅)」を混在させており、CLI 層がどちらも exit 0 に倒していた。スクリプトから
@@ -605,7 +603,7 @@ pub struct ClientConnection {
     /// 何もしない)。daemon policy への写像は起動側 (`hyoui run`) の責務。
     on_child_suspend: crate::config::OnChildSuspendSetting,
     /// `send_raw_bytes` の ack 待ちが timeout で打ち切られた / I/O error で失敗した後、
-    /// 同一 connection への新規送信を禁止するためのフラグ (DR-0021 M2)。
+    /// 同一 connection への新規送信を禁止するためのフラグ (DR-0021、connection の poison)。
     ///
     /// ack には seq id が無いため、timeout 後に同 connection で次の `send_raw_bytes`
     /// を呼ぶと**遅れて届いた前回 ack** を次回 ack として誤って受理する race が
@@ -724,12 +722,12 @@ impl ClientConnection {
         let response = match resp_msg {
             ControlMessage::HandshakeResponse(r) => r,
             ControlMessage::Error(e) => {
-                // R4-H2 + R4-H13: handshake で daemon が返す error code 別に文言を
-                // 出し分ける (H2)。code は ErrorCode enum (H13) で受けるため variant
+                // handshake で daemon が返す error code 別に文言を
+                // 出し分ける。code は ErrorCode enum で受けるため variant
                 // match で書く。Error::Invalid は &'static str しか受け取れないので
                 // variant → static str の switch で対応する。
                 //
-                // Fable review M3 (2026-06-12): ModeNotAllowed は daemon が
+                // ModeNotAllowed は daemon が
                 // `ErrorMessage.message` に具体的な拒否理由 (= `--exclusive` 占有
                 // 失敗 / ro の `--detach-others` 等) を載せてくる code なので、
                 // 文言を握り潰さず `Error::Remote` でそのまま中継する (= 旧実装は
@@ -859,7 +857,7 @@ impl ClientConnection {
     ///
     /// detach で attach を畳む直前、および Ctrl+Z 単発の client suspend で外側 shell に
     /// 戻る直前に呼ぶ (= alt screen / bracketed paste / kitty keyboard / mouse tracking の
-    /// 残留で外側 shell が壊れるのを防ぐ、issue 2026-07-24 H4)。非 tty (= pipe) では
+    /// 残留で外側 shell が壊れるのを防ぐ)。非 tty (= pipe) では
     /// escape を垂れ流さない。
     fn emit_outer_tty_reset<W: Write>(&self, stdout: &mut W) {
         if !self.outer_tty_raw {
@@ -1102,7 +1100,7 @@ impl ClientConnection {
     /// `/dev/tty` を渡す、DR-0042 決定 4)。読んだ bytes は Ctrl+Z ガード (DR-0029) を通して
     /// 子 PTY に送る。外側端末の行数 (= 通知行 / menu の描画位置) も `input` から引く。
     ///
-    /// 終了条件 ([`RunOutcome`] で種別を返す、issue 2026-06-11 優先1):
+    /// 終了条件 ([`RunOutcome`] で種別を返す):
     /// - 子 PTY exit (= `SessionExitNotify` 受信) → `Ok(RunOutcome::ChildExited)`
     /// - 自発 detach (= `input` の EOF / read error、操作面での detach)
     ///   → `Ok(RunOutcome::Detached)`。子には何も送らない (= 子は daemon 配下に残る)
@@ -1418,7 +1416,7 @@ impl ClientConnection {
                                     }
                                 }
                                 Ok(ControlMessage::LeaderNotify(n)) => {
-                                    // Minor 4: leader 変更通知で自分の leader 状態を更新する。
+                                    // leader 変更通知で自分の leader 状態を更新する。
                                     // client_id が自分なら leader、それ以外 (= 他 client or
                                     // None=leader 不在) なら非 leader。これをしないと初代
                                     // leader が detach して自分が昇格した後も response.leader
@@ -1443,6 +1441,12 @@ impl ClientConnection {
                                         }
                                     }
                                 }
+                                Ok(ControlMessage::ResizeNotify(_)) => {
+                                    // DR-0044: 画面寸法の変化通知。CLI の attach は外側端末の
+                                    // 大きさを自分で変えられない (= 端末の大きさは利用者と
+                                    // terminal emulator が決める) ので、受けても何もしない。
+                                    // leader は自分の WINCH で resize を送る既存経路のまま。
+                                }
                                 Ok(ControlMessage::Error(e))
                                     if e.code == ErrorCode::BackpressureDisconnect =>
                                 {
@@ -1462,7 +1466,7 @@ impl ClientConnection {
                             // DR-0021: daemon は raw_data write 完了ごとに RawAck を返す。
                             // attach の入力 forward は fire-and-forget (= 完了点同期を
                             // 必要としない) ので読み捨てる。`recv_control` の silent skip
-                            // (DR-0021 改訂 m1) と同じ扱い。ここで捨てないと最初の打鍵の
+                            // (DR-0021) と同じ扱い。ここで捨てないと最初の打鍵の
                             // 直後に unknown frame 扱いで client が異常終了する
                             // (= interactive 打鍵の全滅 bug)。
                         }
@@ -1486,7 +1490,7 @@ impl ClientConnection {
                 continue;
             };
 
-            // C-1: 入力の revents が EOF 相当 (= POLLNVAL/POLLERR/POLLHUP で read に
+            // 入力の revents が EOF 相当 (= POLLNVAL/POLLERR/POLLHUP で read に
             // 到達できない or read しても EOF) なら、read を試さず EOF 経路へ倒す
             // (= POLLIN が立たないまま poll が即 return する busy loop を避ける)。
             // 入力が閉じたので自分から離脱する (= 自発 detach、子には何も送らず daemon 配下に
@@ -1626,9 +1630,9 @@ impl ClientConnection {
                 continue;
             }
             if frame.ty == TYPE_RAW_ACK {
-                // DR-0021 m1: ack 待ちでない時に届く RAW_ACK は silent skip。
+                // DR-0021: ack 待ちでない時に届く RAW_ACK は silent skip。
                 // 想定経路:
-                // - timeout 後の stale ack (= M2 poison で塞ぐが、防御的に skip)
+                // - timeout 後の stale ack (= connection の poison で塞ぐが、防御的に skip)
                 // - 将来 pipeline (= seq id 導入後) の余剰 ack
                 // 旧実装は `unexpected frame type` で hard error にしていたが、
                 // ack の意味的所有者は `send_raw_bytes` のみで、他経路では
@@ -1712,7 +1716,7 @@ impl ClientConnection {
         // 修正後の不変条件: deadline 判定は frame **境界**でのみ発火する
         // (= 部分読み出し済みの socket 残骸は生まれない)。
         let result = self.recv_raw_ack_inner();
-        // DR-0021 M2: timeout / I/O error / protocol error は connection を poison
+        // DR-0021: timeout / I/O error / protocol error は connection を poison
         // して以降の `send_raw_bytes` / `send_control` を弾く (= 遅れて届いた前回 ack を
         // 次回 ack として誤受理する stale-ack race を物理的に塞ぐ)。`Err(Remote(_))`
         // (= daemon が ack:Error を返した) は ack 自体は正常受信できているので poison
@@ -1727,7 +1731,7 @@ impl ClientConnection {
     }
 
     /// connection を poison 状態にし、以降の bytes 送信を物理的に禁止する
-    /// (DR-0021 M2)。reader/writer の socket を `shutdown(Both)` し、`poisoned`
+    /// (DR-0021)。reader/writer の socket を `shutdown(Both)` し、`poisoned`
     /// フラグを立てる。idempotent (= 複数回呼んでも安全)。
     fn poison(&mut self) {
         if self.poisoned {
@@ -1815,6 +1819,16 @@ impl ClientConnection {
         self.reader.as_fd()
     }
 
+    /// socket から読み終えて、まだ [`recv_frame`] / [`recv_control`] で取り出していない
+    /// frame があるか (= `send_raw_bytes` の ack 待ちの間に届いた frame)。
+    ///
+    /// [`reader_fd`] の readiness は socket に残っている bytes しか表さないので、
+    /// reader fd を poll して frame を読む caller は、これが `true` の間は poll を待たずに
+    /// 取り出す。待つと、socket に次の bytes が来るまでこの frame が手元に留まる。
+    pub fn has_buffered_frames(&self) -> bool {
+        !self.pending_frames.is_empty()
+    }
+
     /// 任意の `ControlMessage` を daemon に送る (= Resize / Signal / Kill / Detach 等)。
     ///
     /// `run` の外から (= signal handler や別 thread から) 呼ぶ用途。MVP では同期
@@ -1846,7 +1860,7 @@ mod tests {
     use std::time::Duration;
     use tempfile::TempDir;
 
-    // ---- C-1: input_revents_is_eof unit tests ----
+    // ---- input_revents_is_eof unit tests ----
 
     #[test]
     fn input_revents_pollin_only_is_not_eof() {
@@ -1905,6 +1919,7 @@ mod tests {
                 leader: false,
                 mode,
                 child_stopped: false,
+                window_size: None,
             },
             outer_tty_raw: false,
             outer_tty_guard: None,
@@ -1995,6 +2010,7 @@ mod tests {
                 leader: false,
                 mode: Mode::Ro,
                 child_stopped: false,
+                window_size: None,
             },
             outer_tty_raw: false,
             outer_tty_guard: None,
@@ -2029,6 +2045,7 @@ mod tests {
                 leader: true,
                 mode: Mode::Rw,
                 child_stopped: false,
+                window_size: None,
             },
             outer_tty_raw: false,
             outer_tty_guard: None,
@@ -2085,6 +2102,7 @@ mod tests {
                 leader: true,
                 mode: Mode::Rw,
                 child_stopped: false,
+                window_size: None,
             },
             outer_tty_raw: false,
             outer_tty_guard: None,
@@ -2124,7 +2142,7 @@ mod tests {
         let _ = run_handle.join();
     }
 
-    // ---- Minor 4: LeaderNotify による昇格 → 初回 Resize ----
+    // ---- LeaderNotify による昇格 → 初回 Resize ----
 
     /// 非 leader client が `LeaderNotify { client_id = 自分 }` を受けたら leader に昇格し、
     /// 昇格直後に現在サイズで初回 Resize を送る (= 初代 leader detach 後の resize 不全修復)。
@@ -2158,6 +2176,7 @@ mod tests {
                 leader: false,
                 mode: Mode::Rw,
                 child_stopped: false,
+                window_size: None,
             },
             outer_tty_raw: false,
             outer_tty_guard: None,
@@ -2235,6 +2254,7 @@ mod tests {
                 leader: true,
                 mode: Mode::Rw,
                 child_stopped: false,
+                window_size: None,
             },
             outer_tty_raw: false,
             outer_tty_guard: None,
@@ -2264,6 +2284,84 @@ mod tests {
         drop(stdin_wr_keep);
         // size_fn の panic が起きず Ok 終了すれば「降格時に Resize を組まなかった」証拠。
         assert!(res.is_ok(), "run は socket EOF で Ok 終了するはず: {res:?}");
+    }
+
+    /// DR-0044: CLI の attach client は `resize.notify` を受けても何もしない。外側端末の
+    /// 大きさは利用者と terminal emulator が決めるもので、client が変えられないため。
+    /// leader であっても通知に反応して `resize` を送り返さない (= 送り返すと、daemon が
+    /// 丸めた寸法と外側端末の寸法が食い違う時に resize と通知が往復し続ける)。通知の後に
+    /// 届く子の出力はそのまま stdout に流れ続ける (= 未知扱いで接続を落とさない)。
+    #[test]
+    fn run_ignores_resize_notify_and_keeps_relaying_output() {
+        use crate::protocol::ControlMessage;
+        use crate::protocol::messages::ResizeNotify;
+        use std::io::Read as _;
+        use std::os::unix::net::UnixStream;
+
+        let (client_sock, daemon_sock) = UnixStream::pair().expect("socketpair");
+        let transport = UnixStreamTransport::new(client_sock);
+        let (reader, writer) = transport.split().expect("split");
+        let conn = ClientConnection {
+            reader,
+            writer,
+            read_deadline: None,
+            response: HandshakeResponse {
+                caps: vec!["resize-notify-v1".into()],
+                session_id: "t".into(),
+                client_id: 1,
+                leader: true,
+                mode: Mode::Rw,
+                child_stopped: false,
+                window_size: None,
+            },
+            outer_tty_raw: false,
+            outer_tty_guard: None,
+            winch_source: None,
+            pending_frames: std::collections::VecDeque::new(),
+            attach_config: crate::config::AttachConfig::default(),
+            on_child_suspend: crate::config::OnChildSuspendSetting::default(),
+            poisoned: false,
+        };
+
+        let mut daemon_sock = daemon_sock;
+        Frame::cbor_control(
+            ControlMessage::ResizeNotify(ResizeNotify {
+                cols: 120,
+                rows: 40,
+            })
+            .encode_to_vec()
+            .expect("encode resize.notify"),
+        )
+        .encode_to(&mut daemon_sock)
+        .expect("send resize.notify");
+        Frame::raw_data(b"after-resize".to_vec())
+            .encode_to(&mut daemon_sock)
+            .expect("send raw");
+        // daemon 側の書き込みを閉じ、client の run を EOF (= ConnectionLost) で終わらせる。
+        daemon_sock
+            .shutdown(std::net::Shutdown::Write)
+            .expect("shutdown write");
+
+        let (stdin_rd, stdin_wr_keep) = nix::unistd::pipe().expect("stdin pipe");
+        let run_handle = std::thread::spawn(move || {
+            let mut stdin_file = std::fs::File::from(stdin_rd);
+            let mut stdout: Vec<u8> = Vec::new();
+            let outcome = conn.run(&mut stdin_file, &mut stdout);
+            (outcome, stdout)
+        });
+        let (outcome, stdout) = run_handle.join().expect("run thread");
+        drop(stdin_wr_keep);
+
+        assert_eq!(outcome.expect("run"), RunOutcome::ConnectionLost);
+        assert_eq!(stdout, b"after-resize");
+        // client は何も送り返していない (= resize を送り返さない)。run の終了で client 側の
+        // socket は閉じているので、残りを読むと即 EOF になる。
+        let mut rest = Vec::new();
+        daemon_sock.read_to_end(&mut rest).expect("read rest");
+        assert!(
+            rest.is_empty(),
+            "client must not reply to resize.notify: {rest:?}"
+        );
     }
 
     // ---- DR-0029 §2: Ctrl+Z ガード state machine ----
@@ -2370,7 +2468,7 @@ mod tests {
         );
     }
 
-    /// 同じ仕様表が 3 符号化すべてで成立する (= issue 2026-07-29 の回帰防止)。
+    /// 同じ仕様表が 3 符号化すべてで成立する (= keyboard protocol 有効時にガードが素通りする回帰の防止)。
     /// 子へ届く 1 発は **受信した符号化そのまま** (= 0x1a へ正規化しない)。
     #[test]
     fn ctrlz_guard_rules_hold_for_every_encoding() {
@@ -2744,10 +2842,10 @@ mod tests {
         assert_eq!(menu_action_for_input(b"k"), Some(MenuAction::Sigkill));
         // 大文字でも同じ項目 (= CapsLock 事故を弾かない)。
         assert_eq!(menu_action_for_input(b"K"), Some(MenuAction::Sigkill));
-        // Esc は Resume の alias (= menu を招いた停止の取り消し、kawaz 裁定 m42)。
+        // Esc は Resume の alias (= menu を招いた停止の取り消し、kawaz 裁定 2026-07-30)。
         assert_eq!(menu_action_for_input(b"\x1b"), Some(MenuAction::Resume));
         // 表に無いキーは破棄 (= 子へも流れない)。「閉じるだけ」の項目は無いので
-        // q も破棄側 (kawaz 裁定 m41)。
+        // q も破棄側 (kawaz 裁定 2026-07-30)。
         assert_eq!(menu_action_for_input(b"x"), None);
         assert_eq!(menu_action_for_input(b"\r"), None);
         assert_eq!(menu_action_for_input(b"q"), None);
@@ -2783,6 +2881,7 @@ mod tests {
                 leader: true,
                 mode: Mode::Rw,
                 child_stopped: true,
+                window_size: None,
             },
             outer_tty_raw: true,
             outer_tty_guard: None,
@@ -2982,7 +3081,7 @@ mod tests {
         );
     }
 
-    // ---- OUTER_TTY_RESET (issue 2026-06-11 / 2026-07-24 H4) ----
+    // ---- OUTER_TTY_RESET ----
 
     /// reset シーケンスに、外側端末で detach 跨ぎに悪さをする主要モードの解除 escape が
     /// 含まれていることを固定する。特に kitty keyboard protocol 解除 (`\x1b[<u`) と
@@ -3074,6 +3173,7 @@ mod tests {
                 "set-v1".into(),
                 "upgrade-v1".into(),
                 "leader-request-v1".into(),
+                "resize-notify-v1".into(),
             ]
         );
         assert!(conn.response.leader);
@@ -3089,7 +3189,7 @@ mod tests {
         assert_eq!(exit, 143);
     }
 
-    /// R4-H2: handshake error response (= daemon が `auth.token-mismatch` 等を返した)
+    /// handshake error response (= daemon が `auth.token-mismatch` 等を返した)
     /// に対し、connect 側が code-specific な next-action hint 付き文言を返すこと。
     /// 旧版はどの code でも `daemon error during handshake` 一律で、ユーザが
     /// 次に何をすればいいか分からなかった。
@@ -3137,7 +3237,7 @@ mod tests {
             msg.contains("HYOUI_LOCK_TOKEN") || msg.contains("token"),
             "error message must mention token-related hint, got: {msg}"
         );
-        // 必ず一律の `daemon error during handshake` ではないこと (= R4-H2)
+        // 必ず一律の `daemon error during handshake` ではないこと
         assert!(
             !msg.contains("daemon error during handshake"),
             "must not fall through to generic message, got: {msg}"
@@ -3146,8 +3246,7 @@ mod tests {
         // handshake 拒否は session を畳まない (= 不正 token で daemon を殺せたら
         // それ自体が脆弱性)。したがって daemon は生きたままで、素の join は子
         // `/bin/sleep 30` の自然死を待って **30 秒 block** する。lib test 全体が
-        // 32s に膨らみ、他 test の時間依存 assert を圧迫していた (= issue
-        // 2026-07-25-bug-flaky-serve-ro-lock-acquire-rejected)。
+        // 32s に膨らみ、他 test の時間依存 assert を圧迫する。
         // 正しい token で attach して Kill を送り、決定的に畳んでから join する。
         let mut killer = ClientConnection::connect(
             &sock,
@@ -3168,7 +3267,7 @@ mod tests {
 
     #[test]
     fn run_returns_when_daemon_closes() {
-        // R5: 旧版は `/bin/true` の即 exit で daemon を畳んで socket close を
+        // 旧版は `/bin/true` の即 exit で daemon を畳んで socket close を
         // 誘発していたが、`/bin/true` が serve_loop 起動前後に exit する race で
         // listener が早期 drop され、client の `connect` 50 retry × 10ms 内に
         // handshake が成立できず panic する flaky があった (= "test result:
@@ -3193,14 +3292,14 @@ mod tests {
         .expect("send kill");
 
         // 入力側は pipe の read 端。本 test の終了条件は daemon 側なので、入力 EOF
-        // (= Detached) が先に競合しないよう write 端を保持する (= issue 2026-06-11
-        // 優先1 で入力 EOF と socket EOF を別 outcome に分けたため)。
+        // (= Detached) が先に競合しないよう write 端を保持する (= 入力 EOF と
+        // socket EOF は別 outcome になるため)。
         let (rd, wr_keep) = nix::unistd::pipe().expect("pipe");
         let mut stdin = std::fs::File::from(rd);
         let mut stdout = Vec::<u8>::new();
         let result = conn.run(&mut stdin, &mut stdout);
         drop(wr_keep);
-        // issue 2026-06-11 優先1: daemon が child を kill して SessionExitNotify を
+        // daemon が child を kill して SessionExitNotify を
         // 送り切れば ChildExited(143)、送り切る前に socket が閉じれば ConnectionLost。
         // 優先1 で broadcast 後に drain wait を入れたので通常は ChildExited だが、
         // 高負荷で drain が間に合わなければ ConnectionLost もあり得る。本 test の主旨は
@@ -3219,7 +3318,7 @@ mod tests {
         assert!(exit == 0 || exit == 143, "expected 0 or 143, got {exit}");
     }
 
-    // ---- issue 2026-06-11 優先1: RunOutcome の分解 ----
+    // ---- RunOutcome の分解 ----
 
     /// Ctrl+Z 単発は **子へ forward されない** (DR-0029 §2)。
     ///
@@ -3248,6 +3347,7 @@ mod tests {
                 leader: false,
                 mode: Mode::Rw,
                 child_stopped: false,
+                window_size: None,
             },
             outer_tty_raw: false,
             outer_tty_guard: None,
@@ -3292,7 +3392,7 @@ mod tests {
 
     /// keyboard protocol 有効時の Ctrl+Z (= CSI-u 符号化) も run loop 越しに握られる。
     /// 修正前はガードが 0x1a しか見ておらず、この sequence がそのまま子へ forward され、
-    /// ガードが完全に素通りしていた (issue 2026-07-29)。
+    /// ガードが完全に素通りしていた。
     #[test]
     fn run_holds_single_ctrl_z_csi_u_without_forwarding_to_child() {
         use crate::protocol::ControlMessage;
@@ -3312,6 +3412,7 @@ mod tests {
                 leader: false,
                 mode: Mode::Rw,
                 child_stopped: false,
+                window_size: None,
             },
             outer_tty_raw: false,
             outer_tty_guard: None,
@@ -3356,8 +3457,7 @@ mod tests {
     /// detach で attach を畳むとき、外側が raw mode の tty なら
     /// [`OUTER_TTY_RESET`] を stdout に吐いてから return する。従来は Detach message
     /// 送信のみで reset 未送出、alt screen / kitty keyboard / bracketed paste 等が
-    /// 外側 tty に残留し detach 後に garbage を拾う bug があった
-    /// (docs/issue/2026-07-24-bug-tstp-intercept-followups.md H4)。
+    /// 外側 tty に残留し detach 後に garbage を拾う bug があった。
     ///
     /// Ctrl+Z 単発の client suspend も同じ reset を通る (= `suspend_client`) が、
     /// 実際に停止する経路は e2e で確認する。ここは stdin EOF で駆動する。
@@ -3379,6 +3479,7 @@ mod tests {
                 leader: false,
                 mode: Mode::Rw,
                 child_stopped: false,
+                window_size: None,
             },
             outer_tty_raw: true,
             outer_tty_guard: None,
@@ -3409,12 +3510,12 @@ mod tests {
         assert!(
             out.windows(OUTER_TTY_RESET.len())
                 .any(|w| w == OUTER_TTY_RESET),
-            "OUTER_TTY_RESET を含むはず (H4 fix): stdout_hex={}",
+            "OUTER_TTY_RESET を含むはず: stdout_hex={}",
             hex_lower(&out)
         );
     }
 
-    /// H4 対称確認: 外側が tty でない (= `hyoui attach | cat` 等) 場合は reset を
+    /// 対称確認: 外側が tty でない (= `hyoui attach | cat` 等) 場合は reset を
     /// 吐かない (= pipe に escape sequence を垂れ流さない)。
     #[test]
     fn run_does_not_emit_reset_when_outer_tty_absent() {
@@ -3434,6 +3535,7 @@ mod tests {
                 leader: false,
                 mode: Mode::Rw,
                 child_stopped: false,
+                window_size: None,
             },
             outer_tty_raw: false,
             outer_tty_guard: None,
@@ -3490,6 +3592,7 @@ mod tests {
                 leader: false,
                 mode: Mode::Rw,
                 child_stopped: false,
+                window_size: None,
             },
             outer_tty_raw: false,
             outer_tty_guard: None,
@@ -3549,6 +3652,7 @@ mod tests {
                 leader: false,
                 mode: Mode::Rw,
                 child_stopped: false,
+                window_size: None,
             },
             outer_tty_raw: false,
             outer_tty_guard: None,
@@ -3622,6 +3726,7 @@ mod tests {
                 leader: false,
                 mode: Mode::Rw,
                 child_stopped: false,
+                window_size: None,
             },
             outer_tty_raw: false,
             outer_tty_guard: None,
@@ -3652,7 +3757,7 @@ mod tests {
         );
     }
 
-    // ===== DR-0021 改訂: partial-byte race / stale-ack / m1 ack-skip の unit test =====
+    // ===== DR-0021 改訂: partial-byte race / stale-ack / 不要 ack の skip の unit test =====
 
     /// テスト用に socketpair で直結された ClientConnection を作る helper。
     /// 戻り値: (client connection, daemon 側 socket = テストから書く / 読む側)。
@@ -3704,6 +3809,7 @@ mod tests {
                 leader: false,
                 mode: Mode::Rw,
                 child_stopped: false,
+                window_size: None,
             },
             outer_tty_raw: false,
             outer_tty_guard: None,
@@ -3716,7 +3822,7 @@ mod tests {
         (conn, daemon_sock)
     }
 
-    /// DR-0021 改訂 M2: `send_raw_bytes` の ack 待ちが timeout で打ち切られた後、
+    /// DR-0021 改訂: `send_raw_bytes` の ack 待ちが timeout で打ち切られた後、
     /// 同 connection への次の `send_raw_bytes` は **stale ack を誤受理せず**
     /// `Error::Invalid("connection poisoned...")` で即時 fail する。
     ///
@@ -3794,7 +3900,7 @@ mod tests {
         let _daemon_sock = daemon_thread.join().expect("daemon join");
     }
 
-    /// DR-0021 改訂 m1: `recv_control` は不要な `TYPE_RAW_ACK` を silent skip
+    /// DR-0021 改訂: `recv_control` は不要な `TYPE_RAW_ACK` を silent skip
     /// (= 旧実装は `unexpected frame type` で hard error)。
     #[test]
     fn recv_control_silently_skips_unsolicited_raw_ack() {

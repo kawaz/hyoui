@@ -42,8 +42,6 @@ mod tests {
 
     #[test]
     fn poll_timeout_zero_on_pty_master_does_not_error() {
-        // mirrors ffi_wbtest.mbt:
-        // "io_poll: timeout 0 on pty master_fd returns without error"
         let pty = Pty::open(80, 24).expect("open");
         let mut fds = [PollFd::new(pty.master_fd(), PollFlags::POLLIN)];
         let outcome = poll(&mut fds, PollTimeout::ZERO).expect("poll");

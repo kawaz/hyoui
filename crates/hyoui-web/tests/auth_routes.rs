@@ -1,10 +1,10 @@
-//! `/auth/*` と middleware の振る舞い (DR-0036 W2-3 の gate)。
+//! `/auth/*` と middleware の振る舞い (DR-0036 決定 1 / 3 / 5)。
 //!
 //! ここで固定するのは **署名を伴わない側** — 決定 1 の公開 / 保護の表、endpoint の
 //! すり替え、6 桁コードの試行上限、refresh の rotate と再利用検知、失効の反映。
 //!
 //! **WebAuthn の署名経路は別の場所で見る。** 仮想 authenticator (softtoken) は
-//! resident key を実装していないので (gate 4 の実測)、`residentKey: required` の
+//! resident key を実装していないので (DR-0036 の gate 4 の実測)、`residentKey: required` の
 //! ままの登録 → 認証は実ブラウザ (Chrome の CDP 仮想 authenticator) でしか通せない。
 //! crate の検証配線そのものは `auth::webauthn` の unit test が softtoken で見ており、
 //! ここではその手前と後ろ (challenge の在庫管理、record の lookup、token の扱い) を

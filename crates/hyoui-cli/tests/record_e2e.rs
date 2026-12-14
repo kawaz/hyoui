@@ -1,6 +1,6 @@
 //! `hyoui record start` → `record stop` の e2e 回帰テスト (DR-0016 §7)。
 //!
-//! 核心は **hang しないこと**。先の bug (commit a6b83a4c で修正) では daemon が
+//! 核心は **hang しないこと**。修正前の bug では daemon が
 //! stop 成功時に無音 return し、client が recv で永久 hang していた。修正後は
 //! daemon が `RecordStopResponse` を返すので client は即 exit 0 する。
 //!
@@ -9,7 +9,7 @@
 //! で hang をそのまま CI hang に変えるため使わない (= `run_with_timeout` を使う)。
 //!
 //! daemon は lock_cli.rs と同じ in-process 構成 (= `Session::start` + thread `serve`)。
-//! socket は tempdir 経由で一意なので、kawaz が別 session 名で並行操作しても衝突
+//! socket は tempdir 経由で一意なので、利用者が別 session 名で並行操作しても衝突
 //! しない。
 
 use std::path::{Path, PathBuf};

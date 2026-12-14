@@ -332,6 +332,69 @@ fn send_attach_info(
     )
 }
 
+/// 接続直後の画面寸法を browser へ送る (DR-0044)。
+///
+/// daemon が handshake 応答に寸法を載せなかった時 (= 寸法を返さない daemon) は送らない。
+/// browser はその場合、`resize.info` を受けるまで寸法を「不明」と扱う。
+fn send_initial_size(
+    response: &hyoui::protocol::messages::HandshakeResponse,
+    output_tx: &tokio::sync::mpsc::UnboundedSender<BridgeOutput>,
+) -> Result<(), String> {
+    match response.window_size {
+        Some(size) => send_server_frame(
+            &ServerFrame::ResizeInfo {
+                cols: size.cols,
+                rows: size.rows,
+            },
+            output_tx,
+        ),
+        None => Ok(()),
+    }
+}
+
+/// 要求と無関係に daemon から届く通知を browser へ写す。写したら `true`。
+///
+/// daemon の control message を読む箇所 (bridge の通常の読み取り、`resize` の
+/// StatusResponse 待ち、`leader.request` の待ち) は**すべてここを通す**。待ちの途中に
+/// 届いた通知を落とすと、browser の表示 (leader / mode / grid の寸法) が daemon と
+/// 食い違ったまま残るため。読む箇所で読んだ順に呼ぶので、binary frame との順序も
+/// daemon が送った順のまま browser に届く。
+///
+/// - `leader.notify` / `mode.change`: この接続の leader / mode を更新し、`attach.info` を送る
+/// - `resize.notify`: 同じ寸法の `resize.info` frame にする (DR-0044)
+fn forward_daemon_notification(
+    response: &mut hyoui::protocol::messages::HandshakeResponse,
+    message: &hyoui::protocol::ControlMessage,
+    output_tx: &tokio::sync::mpsc::UnboundedSender<BridgeOutput>,
+) -> Result<bool, String> {
+    use hyoui::protocol::ControlMessage;
+    match message {
+        ControlMessage::LeaderNotify(notify) => {
+            response.leader = notify.client_id == Some(response.client_id);
+            send_attach_info(response, output_tx)?;
+            Ok(true)
+        }
+        ControlMessage::ModeChange(change) => {
+            if let Some(mode) = change.client_mode {
+                response.mode = mode;
+                send_attach_info(response, output_tx)?;
+            }
+            Ok(true)
+        }
+        ControlMessage::ResizeNotify(notify) => {
+            send_server_frame(
+                &ServerFrame::ResizeInfo {
+                    cols: notify.cols,
+                    rows: notify.rows,
+                },
+                output_tx,
+            )?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
 /// blocking bridge の本体。`ClientConnection` を Rw で connect し、
 /// `reader_fd` + `wake_fd` を poll しながら双方向転送する。
 fn bridge_loop(
@@ -372,6 +435,9 @@ fn bridge_loop(
         &output_tx,
     )?;
     send_attach_info(&conn.response, &output_tx)?;
+    // 接続直後の PTY の寸法 (DR-0044)。attach 復元の画面 (= 最初の binary frame) より
+    // 前に届くので、browser は grid を合わせてから復元の画面を描ける。
+    send_initial_size(&conn.response, &output_tx)?;
     // 非 leader の resize は daemon へ送れないが、browser の現在 grid 提案として保持する。
     // takeover 成功後に同じ connection から再送し、新 leader の viewport に PTY を合わせる。
     let mut latest_grid: Option<(u16, u16)> = None;
@@ -383,16 +449,26 @@ fn bridge_loop(
             PollFd::new(reader_fd, PollFlags::POLLIN),
             PollFd::new(wake_fd, PollFlags::POLLIN),
         ];
-        match poll(&mut fds, PollTimeout::NONE) {
+        // `send_raw_bytes` の ack 待ちの間に届いた frame は connection の内側に残っていて、
+        // reader fd の readiness には現れない。残っている間は poll で待たずに取り出す
+        // (待つと、socket に次の bytes が来るまで出力や通知が browser に届かない)。
+        let buffered = conn.has_buffered_frames();
+        let timeout = if buffered {
+            PollTimeout::ZERO
+        } else {
+            PollTimeout::NONE
+        };
+        match poll(&mut fds, timeout) {
             Ok(_) => {}
             Err(nix::errno::Errno::EINTR) => continue,
             Err(e) => return Err(format!("poll: {e}")),
         }
 
-        let reader_ready = fds[0]
-            .revents()
-            .map(|r| r.intersects(PollFlags::POLLIN | PollFlags::POLLHUP | PollFlags::POLLERR))
-            .unwrap_or(false);
+        let reader_ready = buffered
+            || fds[0]
+                .revents()
+                .map(|r| r.intersects(PollFlags::POLLIN | PollFlags::POLLHUP | PollFlags::POLLERR))
+                .unwrap_or(false);
         let wake_ready = fds[1]
             .revents()
             .map(|r| r.contains(PollFlags::POLLIN))
@@ -408,18 +484,13 @@ fn bridge_loop(
                         }
                     } else if frame.ty == TYPE_CBOR_CONTROL {
                         match ControlMessage::decode_from(frame.body.as_slice()) {
-                            Ok(ControlMessage::LeaderNotify(notify)) => {
-                                conn.response.leader =
-                                    notify.client_id == Some(conn.response.client_id);
-                                send_attach_info(&conn.response, &output_tx)?;
+                            Ok(message) => {
+                                forward_daemon_notification(
+                                    &mut conn.response,
+                                    &message,
+                                    &output_tx,
+                                )?;
                             }
-                            Ok(ControlMessage::ModeChange(change)) => {
-                                if let Some(mode) = change.client_mode {
-                                    conn.response.mode = mode;
-                                    send_attach_info(&conn.response, &output_tx)?;
-                                }
-                            }
-                            Ok(_) => {}
                             Err(e) => {
                                 return Err(format!("decode daemon control message: {e}"));
                             }
@@ -546,25 +617,18 @@ fn leader_on_connection(
                     .send(BridgeOutput::Bytes(std::mem::take(&mut raw)))
                     .map_err(|_| ErrorInfo::internal("WS writer closed"))?;
             }
-            match message {
-                ControlMessage::ModeChange(change) => {
-                    if let Some(mode) = change.client_mode {
-                        conn.response.mode = mode;
-                        send_attach_info(&conn.response, output_tx).map_err(ErrorInfo::internal)?;
-                    }
+            if forward_daemon_notification(&mut conn.response, &message, output_tx)
+                .map_err(ErrorInfo::internal)?
+            {
+                // 自分を leader にする leader.notify が要求の完了 (DR-0033 決定 1)。
+                if matches!(message, ControlMessage::LeaderNotify(_)) && conn.response.leader {
+                    return Ok(());
                 }
-                ControlMessage::LeaderNotify(notify) => {
-                    conn.response.leader = notify.client_id == Some(conn.response.client_id);
-                    send_attach_info(&conn.response, output_tx).map_err(ErrorInfo::internal)?;
-                    if conn.response.leader {
-                        return Ok(());
-                    }
-                }
-                // daemon 由来の失敗は daemon の code をそのまま通す (DR-0035 決定 2)。
-                ControlMessage::Error(error) => {
-                    return Err(ErrorInfo::new(error.code.as_str(), error.message));
-                }
-                _ => {}
+                continue;
+            }
+            // daemon 由来の失敗は daemon の code をそのまま通す (DR-0035 決定 2)。
+            if let ControlMessage::Error(error) = message {
+                return Err(ErrorInfo::new(error.code.as_str(), error.message));
             }
         }
     })();
@@ -626,6 +690,12 @@ fn resize_on_connection(
                     .send(BridgeOutput::Bytes(bytes))
                     .map_err(|_| ErrorInfo::internal("WS writer closed"))?;
             }
+            // 待ちの途中の通知 (resize の結果の resize.notify を含む) も browser へ写す。
+            if forward_daemon_notification(&mut conn.response, &message, output_tx)
+                .map_err(ErrorInfo::internal)?
+            {
+                continue;
+            }
             match message {
                 ControlMessage::StatusResponse(_) => return Ok(()),
                 // daemon 由来の失敗は daemon の code をそのまま通す (DR-0035 決定 2)。
@@ -673,6 +743,382 @@ mod tests {
         assert!(require_cap(&rich, "leader-request-v1").is_ok());
     }
 
+    // ---- DR-0044: PTY の寸法を browser へ届ける (daemon の resize.notify → browser の resize.info) ----
+    //
+    // bridge_loop を実物のまま動かし、相手の daemon を mock (Unix socket で handshake に
+    // 応えて、決めた frame を決めた順に送る) にして、browser へ出ていく frame の列を見る。
+    // 見ているのは「どの frame がどの順で browser に届くか」だけで、frame の JSON の形は
+    // contract.rs の golden が固定している。
+
+    use hyoui::protocol::messages::{
+        LeaderNotify, RawAck, ResizeNotify, ScreenWindowSize, StatusResponse,
+    };
+    use hyoui::protocol::{ControlMessage, Frame, TYPE_CBOR_CONTROL, TYPE_RAW_DATA};
+    use std::os::unix::net::UnixStream;
+
+    /// browser へ出ていった 1 frame (test で比べやすい形)。
+    #[derive(Debug, PartialEq)]
+    enum Out {
+        Text(serde_json::Value),
+        Bytes(Vec<u8>),
+    }
+
+    fn send_frame(stream: &mut UnixStream, msg: ControlMessage) {
+        Frame::cbor_control(msg.encode_to_vec().expect("encode"))
+            .encode_to(stream)
+            .expect("send control frame");
+    }
+
+    fn send_raw(stream: &mut UnixStream, bytes: &[u8]) {
+        Frame::raw_data(bytes.to_vec())
+            .encode_to(stream)
+            .expect("send raw frame");
+    }
+
+    /// daemon から届く次の control message。
+    fn read_control(stream: &mut UnixStream) -> ControlMessage {
+        let frame = Frame::decode_from(stream).expect("frame from bridge");
+        assert_eq!(frame.ty, TYPE_CBOR_CONTROL, "expected a control frame");
+        ControlMessage::decode_from(frame.body.as_slice()).expect("decode")
+    }
+
+    fn status_response() -> ControlMessage {
+        ControlMessage::StatusResponse(StatusResponse {
+            session_id: "s".into(),
+            child_pid: None,
+            child_pgid: None,
+            daemon_pid: 1,
+            child_stopped: false,
+            child_state: hyoui::protocol::messages::ChildLiveState::Running,
+            clients: vec![],
+            scrollback_bytes: 0,
+            lock_holder: None,
+            cwd: "/".into(),
+            argv: vec![],
+            on_child_suspend: None,
+            daemon_version: "0".into(),
+            tags: Default::default(),
+        })
+    }
+
+    /// 1 接続だけ受ける mock daemon。handshake に `leader` / `window_size` で応え、
+    /// その後 `script` に接続を渡す。
+    struct MockDaemon {
+        _dir: tempfile::TempDir,
+        sock: PathBuf,
+        thread: std::thread::JoinHandle<()>,
+    }
+
+    fn mock_daemon(
+        leader: bool,
+        window_size: Option<ScreenWindowSize>,
+        script: impl FnOnce(&mut UnixStream) + Send + 'static,
+    ) -> MockDaemon {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("d.sock");
+        let listener = sockat::bind(&sock).expect("bind");
+        let thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            match read_control(&mut stream) {
+                ControlMessage::HandshakeRequest(_) => {}
+                other => panic!("expected handshake.request, got {other:?}"),
+            }
+            send_frame(
+                &mut stream,
+                ControlMessage::HandshakeResponse(hyoui::protocol::messages::HandshakeResponse {
+                    caps: hyoui::protocol::MVP_CAPS
+                        .iter()
+                        .map(|c| (*c).to_string())
+                        .collect(),
+                    session_id: "s".into(),
+                    client_id: 7,
+                    leader,
+                    mode: hyoui::protocol::Mode::Rw,
+                    child_stopped: false,
+                    window_size,
+                }),
+            );
+            script(&mut stream);
+        });
+        MockDaemon {
+            _dir: dir,
+            sock,
+            thread,
+        }
+    }
+
+    /// 実物の bridge_loop と、browser 側の入出力。
+    struct Bridge {
+        input_tx: std::sync::mpsc::Sender<BridgeCmd>,
+        wake_w: std::os::fd::OwnedFd,
+        output_rx: tokio::sync::mpsc::UnboundedReceiver<BridgeOutput>,
+        rt: tokio::runtime::Runtime,
+        thread: std::thread::JoinHandle<Result<(), String>>,
+    }
+
+    impl Bridge {
+        fn start(sock: &Path) -> Self {
+            let (input_tx, input_rx) = std::sync::mpsc::channel::<BridgeCmd>();
+            let (output_tx, output_rx) = tokio::sync::mpsc::unbounded_channel::<BridgeOutput>();
+            let (wake_r, wake_w) = nix::unistd::pipe().expect("pipe");
+            let sock = sock.to_path_buf();
+            let thread = std::thread::spawn(move || {
+                bridge_loop(&sock, input_rx, wake_r, output_tx, "exp".to_string())
+            });
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("runtime");
+            Self {
+                input_tx,
+                wake_w,
+                output_rx,
+                rt,
+                thread,
+            }
+        }
+
+        /// browser から 1 操作送る (= reader task が bridge に渡すのと同じ経路)。
+        fn send(&self, cmd: BridgeCmd) {
+            self.input_tx.send(cmd).expect("bridge alive");
+            nix::unistd::write(&self.wake_w, &[1u8]).expect("wake");
+        }
+
+        /// browser へ出ていく次の frame。5 秒来なければ失敗にする (= 届かないことを
+        /// hang ではなく test failure として見せる)。
+        fn next(&mut self) -> Out {
+            let rx = &mut self.output_rx;
+            let output = self
+                .rt
+                .block_on(async {
+                    tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await
+                })
+                .expect("a frame must reach the browser within 5s")
+                .expect("bridge output closed");
+            match output {
+                BridgeOutput::Bytes(b) => Out::Bytes(b),
+                BridgeOutput::Control(text) => {
+                    Out::Text(serde_json::from_str(&text).expect("valid JSON"))
+                }
+                BridgeOutput::Close(frame) => panic!("unexpected close: {frame:?}"),
+            }
+        }
+
+        /// 次の frame が text frame で、その `kind` が `kind` であることを確かめて返す。
+        fn next_text(&mut self, kind: &str) -> serde_json::Value {
+            match self.next() {
+                Out::Text(v) if v["kind"] == kind => v,
+                other => panic!("expected {kind}, got {other:?}"),
+            }
+        }
+
+        fn finish(self) {
+            self.send(BridgeCmd::Shutdown);
+            let _ = self.thread.join().expect("bridge thread");
+        }
+    }
+
+    /// 接続直後、browser には hello → attach.info → resize.info (handshake の寸法) の順で
+    /// 届き、その後に attach 復元の画面 (最初の binary) が届く。browser は grid を PTY の
+    /// 寸法に合わせてから復元の画面を描ける (= 非 leader が 80x24 の grid のまま別寸法の
+    /// 画面を描いて崩れるのを防ぐのがこの frame の目的)。
+    #[test]
+    fn initial_resize_info_comes_after_attach_info_and_before_output() {
+        let daemon = mock_daemon(
+            false,
+            Some(ScreenWindowSize {
+                rows: 33,
+                cols: 101,
+            }),
+            |s| {
+                send_raw(s, b"redraw");
+                // bridge が閉じるまで接続を保つ。
+                let _ = Frame::decode_from(s);
+            },
+        );
+        let mut bridge = Bridge::start(&daemon.sock);
+        bridge.next_text("hello");
+        bridge.next_text("attach.info");
+        let size = bridge.next_text("resize.info");
+        assert_eq!(size["cols"], 101);
+        assert_eq!(size["rows"], 33);
+        assert_eq!(bridge.next(), Out::Bytes(b"redraw".to_vec()));
+        bridge.finish();
+        daemon.thread.join().expect("daemon");
+    }
+
+    /// daemon が handshake に寸法を載せなかった (= 寸法を返さない daemon) 時は、接続直後
+    /// の resize.info を送らない。値をでっち上げる (80x24 等) と、browser は実際とは違う
+    /// 寸法を「PTY の寸法」として信じてしまう。browser は寸法を「不明」のまま扱う。
+    #[test]
+    fn no_initial_resize_info_when_daemon_reports_no_size() {
+        let daemon = mock_daemon(false, None, |s| {
+            send_raw(s, b"redraw");
+            let _ = Frame::decode_from(s);
+        });
+        let mut bridge = Bridge::start(&daemon.sock);
+        bridge.next_text("hello");
+        bridge.next_text("attach.info");
+        assert_eq!(bridge.next(), Out::Bytes(b"redraw".to_vec()));
+        bridge.finish();
+        daemon.thread.join().expect("daemon");
+    }
+
+    /// 通常の読み取りの途中で daemon から resize.notify が来たら、resize.info として binary frame との
+    /// 順序を保ったまま browser へ写す (= 通知の前の出力は前に、後の出力は後に)。
+    #[test]
+    fn resize_notify_is_relayed_in_order_with_output() {
+        let daemon = mock_daemon(false, None, |s| {
+            send_raw(s, b"before");
+            send_frame(
+                s,
+                ControlMessage::ResizeNotify(ResizeNotify {
+                    cols: 120,
+                    rows: 40,
+                }),
+            );
+            send_raw(s, b"after");
+            let _ = Frame::decode_from(s);
+        });
+        let mut bridge = Bridge::start(&daemon.sock);
+        bridge.next_text("hello");
+        bridge.next_text("attach.info");
+        assert_eq!(bridge.next(), Out::Bytes(b"before".to_vec()));
+        let size = bridge.next_text("resize.info");
+        assert_eq!(
+            (size["cols"].clone(), size["rows"].clone()),
+            (120.into(), 40.into())
+        );
+        assert_eq!(bridge.next(), Out::Bytes(b"after".to_vec()));
+        bridge.finish();
+        daemon.thread.join().expect("daemon");
+    }
+
+    /// leader の browser が resize を送ると、bridge は StatusResponse を barrier に待つ。
+    /// その待ちの途中に届いた resize.notify (= 自分の resize の結果) を落とさず、出力と
+    /// 同じ順序で browser へ写し、最後に resize.result を返す。leader 自身にも通知が
+    /// 届くので、browser は daemon が丸めた後の寸法 (要求と違いうる) を知れる。
+    #[test]
+    fn resize_notify_during_resize_wait_is_not_dropped() {
+        let daemon = mock_daemon(true, None, |s| {
+            match read_control(s) {
+                ControlMessage::Resize(r) => assert_eq!((r.cols, r.rows), (100, 30)),
+                other => panic!("expected resize, got {other:?}"),
+            }
+            match read_control(s) {
+                ControlMessage::StatusQuery(_) => {}
+                other => panic!("expected status.query, got {other:?}"),
+            }
+            send_raw(s, b"a");
+            send_frame(
+                s,
+                ControlMessage::ResizeNotify(ResizeNotify {
+                    cols: 100,
+                    rows: 30,
+                }),
+            );
+            send_raw(s, b"b");
+            send_frame(s, status_response());
+            let _ = Frame::decode_from(s);
+        });
+        let mut bridge = Bridge::start(&daemon.sock);
+        bridge.next_text("hello");
+        bridge.next_text("attach.info");
+        bridge.send(BridgeCmd::Resize {
+            request_id: 5,
+            cols: 100,
+            rows: 30,
+        });
+        assert_eq!(bridge.next(), Out::Bytes(b"a".to_vec()));
+        let size = bridge.next_text("resize.info");
+        assert_eq!(
+            (size["cols"].clone(), size["rows"].clone()),
+            (100.into(), 30.into())
+        );
+        assert_eq!(bridge.next(), Out::Bytes(b"b".to_vec()));
+        let result = bridge.next_text("resize.result");
+        assert_eq!(result["requestId"], 5);
+        assert_eq!(result["ok"], true);
+        bridge.finish();
+        daemon.thread.join().expect("daemon");
+    }
+
+    /// leader.request の完了 (自分を leader にする leader.notify) を待つ途中に届いた
+    /// resize.notify も落とさない。leader.notify は従来どおり attach.info になり、その後に
+    /// leader.result が返る。
+    #[test]
+    fn resize_notify_during_leader_wait_is_not_dropped() {
+        let daemon = mock_daemon(false, None, |s| {
+            match read_control(s) {
+                ControlMessage::LeaderRequest(_) => {}
+                other => panic!("expected leader.request, got {other:?}"),
+            }
+            send_frame(
+                s,
+                ControlMessage::ResizeNotify(ResizeNotify { cols: 90, rows: 20 }),
+            );
+            send_frame(
+                s,
+                ControlMessage::LeaderNotify(LeaderNotify { client_id: Some(7) }),
+            );
+            let _ = Frame::decode_from(s);
+        });
+        let mut bridge = Bridge::start(&daemon.sock);
+        bridge.next_text("hello");
+        bridge.next_text("attach.info");
+        bridge.send(BridgeCmd::LeaderRequest { request_id: 9 });
+        let size = bridge.next_text("resize.info");
+        assert_eq!(
+            (size["cols"].clone(), size["rows"].clone()),
+            (90.into(), 20.into())
+        );
+        let info = bridge.next_text("attach.info");
+        assert_eq!(info["leader"], true);
+        let result = bridge.next_text("leader.result");
+        assert_eq!(result["requestId"], 9);
+        assert_eq!(result["ok"], true);
+        bridge.finish();
+        daemon.thread.join().expect("daemon");
+    }
+
+    /// キー入力 (binary) を daemon へ送る間 (= raw_ack を待つ間) に届いた resize.notify は
+    /// connection の内側に溜まる。その後 daemon が何も送らなくても、bridge はそれを
+    /// browser へ写す (= socket の readiness だけを見て待つと、次の出力が来るまで通知が
+    /// 届かない)。
+    #[test]
+    fn resize_notify_buffered_during_input_ack_reaches_browser_without_further_output() {
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let daemon = mock_daemon(false, None, move |s| {
+            let frame = Frame::decode_from(s).expect("input frame");
+            assert_eq!(frame.ty, TYPE_RAW_DATA);
+            assert_eq!(frame.body, b"k");
+            send_frame(
+                s,
+                ControlMessage::ResizeNotify(ResizeNotify {
+                    cols: 132,
+                    rows: 43,
+                }),
+            );
+            Frame::raw_ack(RawAck::ok().encode_to_vec().expect("encode ack"))
+                .encode_to(s)
+                .expect("send ack");
+            // これ以上は何も送らずに、test が終わるまで接続を保つ。
+            let _ = done_rx.recv();
+        });
+        let mut bridge = Bridge::start(&daemon.sock);
+        bridge.next_text("hello");
+        bridge.next_text("attach.info");
+        bridge.send(BridgeCmd::Bytes(b"k".to_vec()));
+        let size = bridge.next_text("resize.info");
+        assert_eq!(
+            (size["cols"].clone(), size["rows"].clone()),
+            (132.into(), 43.into())
+        );
+        done_tx.send(()).expect("release daemon");
+        bridge.finish();
+        daemon.thread.join().expect("daemon");
+    }
+
     #[test]
     fn attach_info_carries_daemon_mode_and_leader_flag() {
         let (output_tx, mut output_rx) = tokio::sync::mpsc::unbounded_channel::<BridgeOutput>();
@@ -683,6 +1129,7 @@ mod tests {
             leader: false,
             mode: hyoui::protocol::Mode::Ro,
             child_stopped: false,
+            window_size: None,
         };
         send_attach_info(&response, &output_tx).expect("send attach.info");
         let BridgeOutput::Control(text) = output_rx.try_recv().expect("frame queued") else {

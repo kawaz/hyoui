@@ -1,10 +1,21 @@
 //! `hyoui input` の `wait:` spec は、待っている間に子が止まって (= rw の接続に
 //! session.child.stopped.notify が届いて) も失敗せず、そのまま待ち続ける。
 //!
-//! 子は SIGCONT を受けると印を出す perl。input が wait: で待ち始めた (= status の clients に
-//! rw の client が見える) 後に子を SIGSTOP し、daemon が停止を観測した (= status の
+//! 子は SIGCONT を受けると印を出す perl。子が SIGCONT を受け取れる用意を終えた (= 画面に
+//! `READY` が出た) のを待ってから input を起こし、input が wait: で待ち始めた (= status の
+//! clients に rw の client が見える) 後に子を SIGSTOP し、daemon が停止を観測した (= status の
 //! child_stopped が true。notify は同じ処理の中で送り終えている) のを見てから SIGCONT する。
 //! 印が出て wait: が一致し、input が 0 で終わることを見る。
+//!
+//! 子の用意を待つ理由: 子の pid は fork の直後から status に出るが、perl が `$SIG{CONT}` を
+//! 登録するのは exec と起動処理の後になる。負荷で子の起動が遅れると、登録前に SIGSTOP /
+//! SIGCONT が届いて SIGCONT が既定の動作 (= 再開するだけ) で消え、印が出ないまま input が
+//! --timeout まで待って落ちる (実測: 子の起動を 100ms 遅らせると落ち始め、250ms 以上で毎回
+//! 落ちる。落ちた時に子へもう一度 SIGCONT を送ると印が出る)。そこで子は SIGCONT を block
+//! してから handler を登録して `READY` を出し、`sigsuspend` で待つ。block 中に届いた SIGCONT
+//! は保留され、`sigsuspend` が mask を外した時点で handler に渡る (= `READY` から待ちに入る
+//! までの間に届いても取りこぼさない。`sleep` で待つと、perl が signal を処理する点を過ぎてから
+//! sleep に入るまでの間に届いた SIGCONT の handler が sleep の終わりまで遅れる)。
 
 mod common;
 
@@ -17,8 +28,8 @@ use common::session_dir::SessionDir;
 /// 各段の待ちの上限。
 const DEADLINE: Duration = Duration::from_secs(10);
 
-/// SIGCONT を受けると `CONT_MARK` を出す子。
-const CHILD: &str = r#"$| = 1; $SIG{CONT} = sub { print "CONT_MARK\n" }; sleep 1000 while 1;"#;
+/// SIGCONT を受けると `CONT_MARK` を出す子。受け取る用意を終えたら `READY` を出す。
+const CHILD: &str = r#"use POSIX (); $| = 1; POSIX::sigprocmask(POSIX::SIG_BLOCK(), POSIX::SigSet->new(POSIX::SIGCONT())); $SIG{CONT} = sub { print "CONT_MARK\n" }; print "READY\n"; POSIX::sigsuspend(POSIX::SigSet->new) while 1;"#;
 
 fn hyoui(root: &Path) -> Command {
     let mut c = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_hyoui")));
@@ -79,6 +90,12 @@ fn input_wait_keeps_waiting_while_the_child_is_stopped() {
         .as_i64()
         .expect("child_pid") as i32;
     let child = nix::unistd::Pid::from_raw(child);
+    let ready = common::pty::capture_with_deadline(
+        hyoui(&root).args(["wait", &sid, "READY", "--timeout=10s"]),
+        DEADLINE + Duration::from_secs(5),
+    )
+    .expect("hyoui wait READY");
+    assert!(ready.status.success(), "子が READY を出さない: {ready:?}");
 
     let input = {
         let root = root.clone();

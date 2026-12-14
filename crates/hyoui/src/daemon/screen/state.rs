@@ -53,7 +53,7 @@ pub(crate) struct ScreenState {
     /// `event_loop.rs:166` pattern)。
     sync_in_progress: bool,
     /// 直前 chunk 末尾 (高々 `SYNC_SCAN_CARRY_LEN` byte) を持ち越して、`\x1b[?2026h/l`
-    /// が chunk 境界に跨った場合の取りこぼしを防ぐ (DR-0013 task A-7 持ち越し解消)。
+    /// が chunk 境界に跨った場合の取りこぼしを防ぐ。
     sync_scan_carry: Vec<u8>,
     /// primary buffer 中の子 PTY bytes を bounded ring に貯める resize 救済策。
     /// `process` 内で primary 中のみ push、`resize` で新 Parser に replay する。
@@ -180,8 +180,7 @@ impl ScreenState {
     /// history を保護したい目的 (= attach 直後の `?1049l` + clear screen 抑止) とは
     /// 独立な state なので、空判定の sufficient condition に含めない。
     ///
-    /// `super::redraw::build_attach_redraw` で空 Vec 早期 return 判定に使う
-    /// (= issue 2026-05-29-bug-attach-initial-clear-on-empty-session.md)。
+    /// `super::redraw::build_attach_redraw` で空 Vec 早期 return 判定に使う。
     pub(crate) fn visible_state_is_pristine(&self) -> bool {
         if self.alternate_screen() {
             return false;
@@ -517,7 +516,7 @@ mod tests {
         assert_eq!(s.cursor_position(), (0, 0));
     }
 
-    /// issue 2026-06-11 / 2026-07-30: 0x0 の viewport で構築されても panic せず、
+    /// 0x0 の viewport で構築されても panic せず、
     /// 1x1 以上に正規化される (= vt100 grid の subtract overflow を踏まない)。
     #[test]
     fn new_with_zero_size_is_normalized() {
@@ -647,8 +646,8 @@ mod tests {
     }
 
     /// DR-0013 §5 (Retracted): stalled auto-reset を廃止した後、`process` を呼ばない
-    /// まま任意時間経過しても cells が保持されることを担保する。撤回理由は
-    /// `docs/issue/2026-07-21-bug-screen-dump-empty-while-tail-has-output.md`。
+    /// まま任意時間経過しても cells が保持されることを担保する。撤回理由は、子が入力待ちで
+    /// 静かなだけの状態を壊れた byte stream と誤判定して cells を破棄したため。
     #[test]
     fn cells_persist_without_further_process_calls() {
         let mut s = ScreenState::new(5, 40, 100);
@@ -662,8 +661,7 @@ mod tests {
     }
 
     /// DEC sync update が **chunk 境界に跨る** 場合でも carry 経由で検出できる。
-    /// 旧 Phase A 実装は素朴 substring search で chunk 跨ぎを取りこぼしていた
-    /// (DR-0013 task A-7 持ち越し)。
+    /// 素朴な substring search では chunk 跨ぎを取りこぼす。
     #[test]
     fn sync_update_flag_handles_chunk_boundary() {
         let mut s = ScreenState::new(5, 40, 100);

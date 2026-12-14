@@ -15,7 +15,7 @@
 //!
 //! 認証には無認証 mode が無いので、`/api/*` と WS attach は登録 fixture で通す。
 //! **`HYOUI_STATE_DIR` は必ず tempdir を指す** — `env_remove` にすると gateway が
-//! 実利用の `~/.local/state/hyoui/web/auth.json` を読み、kawaz の本番 credential に
+//! 実利用の `~/.local/state/hyoui/web/auth.json` を読み、利用者の本番 credential に
 //! 対して test が走る。record を直に置き、access token を `Authorization: Bearer`
 //! (WS は subprotocol `hyoui.token.<値>`) で提示する。
 //!

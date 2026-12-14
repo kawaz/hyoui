@@ -227,8 +227,7 @@ pub struct AttachConfig {
 
     /// suspend 遅延中に画面最下行へ残り時間の overlay を出す (= DR-0029 §5)。
     ///
-    /// 現在は **未実装** で、値は受理されるが動作に影響しない (= 実装は
-    /// docs/issue/2026-07-25-request-attach-overlay-progress.md)。
+    /// 現在は **未実装** で、値は受理されるが動作に影響しない。
     #[serde(default = "default_true")]
     pub ctrlz_guard_overlay: bool,
 
@@ -1293,13 +1292,13 @@ enabled = false
         let s = r#"
 [scrub_env.targets.claude]
 inherit_builtin = true
-kill_glob = ["CMUXMSG_*"]
+kill_glob = ["MYTOOL_*"]
 keep_glob = ["AI_AGENT"]
 "#;
         let c = parse_str(s, &dummy_path()).unwrap();
         let t = c.scrub_env.targets.get("claude").unwrap();
         assert!(t.inherit_builtin);
-        assert_eq!(t.kill_glob, vec!["CMUXMSG_*"]);
+        assert_eq!(t.kill_glob, vec!["MYTOOL_*"]);
         assert_eq!(t.keep_glob, vec!["AI_AGENT"]);
     }
 
@@ -1364,7 +1363,7 @@ enabled = true
 
 [scrub_env.targets.claude]
 inherit_builtin = true
-kill_glob = ["CMUXMSG_*"]
+kill_glob = ["MYTOOL_*"]
 keep_glob = ["AI_AGENT"]
 
 [scrub_env.targets.my-tool]
@@ -1375,7 +1374,7 @@ kill_glob = ["MYTOOL_SECRET"]
         assert!(c.scrub_env.enabled);
         let claude = c.scrub_env.targets.get("claude").unwrap();
         assert!(claude.inherit_builtin);
-        assert_eq!(claude.kill_glob, vec!["CMUXMSG_*"]);
+        assert_eq!(claude.kill_glob, vec!["MYTOOL_*"]);
         assert_eq!(claude.keep_glob, vec!["AI_AGENT"]);
         let my_tool = c.scrub_env.targets.get("my-tool").unwrap();
         assert!(!my_tool.inherit_builtin);

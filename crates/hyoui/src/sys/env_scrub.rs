@@ -393,13 +393,13 @@ mod tests {
             "claude",
             TargetConfig {
                 inherit_builtin: true,
-                kill_glob: vec!["CMUXMSG_*".into()],
+                kill_glob: vec!["MYTOOL_*".into()],
                 keep_glob: vec![],
             },
         );
         let r = resolve_plan(false, &cfg, &["claude".into()]).unwrap();
         assert!(r.patterns.contains(&"CLAUDECODE".into()));
-        assert!(r.patterns.contains(&"CMUXMSG_*".into()));
+        assert!(r.patterns.contains(&"MYTOOL_*".into()));
         assert_eq!(r.patterns.len(), 10);
     }
 
@@ -439,14 +439,14 @@ mod tests {
             "claude",
             TargetConfig {
                 inherit_builtin: true,
-                kill_glob: vec!["AI_AGENT".into(), "CMUXMSG_*".into()],
+                kill_glob: vec!["AI_AGENT".into(), "MYTOOL_*".into()],
                 keep_glob: vec![],
             },
         );
         let r = resolve_plan(false, &cfg, &["claude".into()]).unwrap();
         // AI_AGENT は builtin に既に存在 → 重複しない
         assert_eq!(r.patterns.iter().filter(|p| *p == "AI_AGENT").count(), 1);
-        assert!(r.patterns.contains(&"CMUXMSG_*".into()));
+        assert!(r.patterns.contains(&"MYTOOL_*".into()));
     }
 
     #[test]

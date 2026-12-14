@@ -4,9 +4,9 @@ members = ["crates/hyoui", "crates/hyoui-cli", "crates/hyoui-web"]
 exclude = ["docs/research/poc/2026-05-27-vt100-poc"]
 
 [workspace.package]
-version = "0.16.4"
+version = "0.17.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "MIT"
 authors = ["Yoshiaki Kawazu <kawazzz@gmail.com>"]
 repository = "https://github.com/kawaz/hyoui"
@@ -37,6 +37,7 @@ vt100 = "0.16"
 crossbeam-channel = "0.5"
 uuid = { version = "1", features = ["v4"] }
 stable-which = "0.5"
+sockat = "0.5.1"
 
 [workspace.dependencies.tempfile]
 version = "3"

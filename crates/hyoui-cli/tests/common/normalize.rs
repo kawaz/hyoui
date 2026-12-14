@@ -104,14 +104,14 @@ mod tests {
 
     #[test]
     fn normalize_macos_home_path() {
-        let input = b"cwd=/Users/kawaz/repos/hyoui";
+        let input = b"cwd=/Users/alice/repos/hyoui";
         let got = normalize_screen_dump(input);
         assert_eq!(got, "cwd=<HOME>/repos/hyoui");
     }
 
     #[test]
     fn normalize_linux_home_path() {
-        let input = b"cwd=/home/kawaz/proj";
+        let input = b"cwd=/home/alice/proj";
         let got = normalize_screen_dump(input);
         assert_eq!(got, "cwd=<HOME>/proj");
     }

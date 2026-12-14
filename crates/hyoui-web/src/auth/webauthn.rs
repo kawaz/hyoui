@@ -92,9 +92,9 @@ impl Rp {
     /// `SoftPasskey`) はどちらも resident key を実装していない
     /// (`if resident_key { return Err(NotSupported) }`) ため、crate の検証経路が
     /// 繋がっていることを Rust の test で通すにはこの 1 設定を下げる必要がある。
-    /// **`residentKey: required` のままの経路は実ブラウザで確認する** (gate 3 で
+    /// **`residentKey: required` のままの経路は実ブラウザで確認する** (DR-0036 の gate 3 で
     /// Chrome の仮想 authenticator が `residentKey: "required"` の登録を通すことを
-    /// 実測済み、通しの登録 → 認証は W2-3 の実機確認で見る)。
+    /// 実測済み。通しの登録 → 認証も Chrome の CDP 仮想 authenticator で確認済み)。
     #[cfg(test)]
     fn for_endpoint_without_resident_key(endpoint: &Endpoint) -> Result<Self> {
         Self::build(endpoint, false)
@@ -154,7 +154,7 @@ impl Rp {
     /// 登録を検証して credential を得る。
     ///
     /// **`crossOrigin: true` は crate が登録経路で拒否する** が、`topOrigin` は crate が
-    /// 読まない (決定 6 / gate 4 の表)。埋め込み由来の登録は hyoui 側で `topOrigin` /
+    /// 読まない (決定 6 / DR-0036 の gate 4 の表)。埋め込み由来の登録は hyoui 側で `topOrigin` /
     /// `crossOrigin` を独立に検査して拒む。認証経路は任意の `topOrigin` を許す (決定 6)。
     pub fn finish_registration(
         &self,
@@ -196,7 +196,7 @@ impl Rp {
     /// 「この endpoint のページで get が走った」を担保するのは `rpIdHash` と
     /// `clientDataJSON.origin` の一致で、どちらも crate が検証する。
     ///
-    /// **`userHandle` は crate が検証しない**ので (gate 4 の実測)、ここで照合する。
+    /// **`userHandle` は crate が検証しない**ので (DR-0036 の gate 4 の実測)、ここで照合する。
     /// `residentKey: required` なので handle は常に載る (決定 2)。
     pub fn finish_authentication(
         &self,
@@ -226,7 +226,8 @@ impl Rp {
 /// 頼るとそれを通す。`topOrigin` は値の型・内容によらず present (null 含む) なら拒む。
 ///
 /// **`crossOrigin` が present であることは要求しない** — Chrome 系は最上位フレームでも
-/// 常に `false` を送るが、送らない実装もある (reference)。`true` のときだけ拒む。
+/// 常に `false` を送るが、送らない実装もある (WebAuthn L3 §5.8.1 で省略可能な member)。
+/// `true` のときだけ拒む。
 /// JSON として読めない入力は真にしない (crate 側の検証が拒む)。
 fn client_data_says_embedded(client_data_json: &[u8]) -> bool {
     let Ok(serde_json::Value::Object(data)) =
@@ -248,7 +249,7 @@ mod tests {
 
     #[test]
     fn registration_challenge_carries_the_decision_2_settings() {
-        // gate 4: attestation none / UV required / residentKey required。
+        // DR-0036 の gate 4: attestation none / UV required / residentKey required。
         let rp = Rp::for_endpoint(&endpoint()).unwrap();
         let (challenge, _state) = rp
             .start_registration(&[7u8; 16], "hyoui.example.jp-1")
@@ -295,13 +296,13 @@ mod tests {
         assert!(client_data_says_embedded(
             br#"{"crossOrigin":false,"topOrigin":"https://top.example"}"#
         ));
-        // 両方無し / crossOrigin: false 明示は通す (present を要求しない、reference)。
+        // 両方無し / crossOrigin: false 明示は通す (present を要求しない、WebAuthn L3 §5.8.1)。
         assert!(!client_data_says_embedded(br#"{"type":"webauthn.create"}"#));
         assert!(!client_data_says_embedded(br#"{"crossOrigin":false}"#));
         assert!(!client_data_says_embedded(b"not json"));
     }
 
-    /// 検証経路が端から端まで繋がっている (gate 4)。
+    /// 検証経路が端から端まで繋がっている (DR-0036 の gate 4)。
     ///
     /// **`residentKey` だけ下げている。** 仮想 authenticator が resident key 非対応
     /// なので、この test が覆うのは challenge 生成 → 署名 → `register_credential` →

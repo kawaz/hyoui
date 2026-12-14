@@ -10,8 +10,7 @@
 //! - `CSI 27;5;122~` — xterm modifyOtherKeys。子が `CSI > 4;2 m` を出すと有効
 //!
 //! 単一 byte の比較だけで済ませると、`CSI > 1 u` を出す TUI (= claude code 等) の下で
-//! Ctrl+Z ガードが丸ごと素通りする (Ghostty × claude code で実測、
-//! docs/issue/2026-07-29-bug-ctrlz-guard-bypassed-by-keyboard-protocol.md)。
+//! Ctrl+Z ガードが丸ごと素通りする (Ghostty × claude code で実測)。
 //!
 //! 符号化差・`read(2)` 境界を跨いだ sequence の再組立・「途中まで一致したが外れた byte 列を
 //! 取りこぼさず流す」は全部この層に閉じる。上位 (= [`super::attach`] のガード state machine)

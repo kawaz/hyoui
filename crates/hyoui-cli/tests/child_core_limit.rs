@@ -1,5 +1,5 @@
 //! DR-0043 決定 5 e2e: daemon (anchor 経路) が起こした子は、呼び出し元の `RLIMIT_CORE`
-//! (soft / hard) で exec する。daemon は R5-H12 で自分の soft を 0 にするが、hard は下げず、
+//! (soft / hard) で exec する。daemon は自分の soft を 0 にするが、hard は下げず、
 //! 子は exec の前に soft を呼び出し元の値へ戻す。
 //!
 //! 呼び出し元の役の `sh` が soft を上げてから自分の値を 1 行出し、hyoui を exec する。子の

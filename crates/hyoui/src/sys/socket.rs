@@ -1,32 +1,55 @@
 //! Unix-domain socket helpers used for the agent RPC channel.
 //!
-//! Security (W15 in the bootstrap design):
+//! Security:
 //!
 //! * Parent directory of the socket must be mode `0o700` and owned by the
 //!   current effective uid.
 //! * `umask(0o077)` is set around `bind(2)` (via [`UmaskGuard`]) so the
-//!   socket file is created mode `0o600`. This is single-thread-safe; if
+//!   socket file is created mode `0o700` (= `0o777` masked by the umask;
+//!   only the owner can connect). This is single-thread-safe; if
 //!   hyoui ever becomes multithreaded the umask trick should be replaced
 //!   with `fchmod` (which doesn't exist for sockets) or `bind` to a
 //!   pre-mkstemp'd path.
-//! * `FD_CLOEXEC` is set on every socket fd (listener / connect / accept)
-//!   via `set_cloexec` for fd-leak defense-in-depth. SOCK_CLOEXEC is darwin-
-//!   incompatible so we use the portable `fcntl` path uniformly (= L6).
+//! * `FD_CLOEXEC` is set on every socket fd (listener / connect / accept) for
+//!   fd-leak defense-in-depth (fds must not leak into the child PTY command). The listener and connect fds come from
+//!   `sockat`, which creates them close-on-exec as std does; accepted fds and
+//!   lock files get it via `set_cloexec` (the portable `fcntl` path, since
+//!   darwin lacks SOCK_CLOEXEC / accept4).
+//! * bind / connect go through `sockat`, which reaches a path longer than
+//!   `sun_path` without forking or changing the cwd (DR-0041 決定 5). A bind
+//!   of a long path leaves sockat's per-process directory and a symlink in a
+//!   base (`/tmp/sockat-<uid>` and the like) after the process ends, for the
+//!   OS's temporary-file cleanup or `sockat::sweep()` to remove.
 //!
 //! [`UnixSock`] is an RAII wrapper: Drop closes the listening fd and
-//! `unlink(2)`s the socket file (best-effort).
+//! `unlink(2)`s the socket file (best-effort). The file is removed by the path
+//! hyoui holds, never by the listener's `local_addr()`: for a long path that is
+//! the spelling `sockat` handed to the kernel (through its directory in the
+//! base), which stops naming the file once that directory is cleaned up.
 
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use nix::fcntl::{FcntlArg, FdFlag, Flock, FlockArg, OFlag, fcntl};
-use nix::sys::socket::{self, AddressFamily, Backlog, SockFlag, SockType, UnixAddr};
+use nix::fcntl::{FcntlArg, FdFlag, Flock, FlockArg, fcntl};
+use nix::sys::socket::{self, Backlog};
 
 use super::error::{Error, Result};
 
+/// sockat が返す `io::Error` を sys の [`Error`] にする。
+///
+/// OS の errno は [`Error::Errno`] にそろえる (= 呼び出し側は errno で分岐する:
+/// discovery の `ENOENT` / `ECONNREFUSED` / `EAGAIN`、run の `EADDRINUSE` 等)。errno を
+/// 持たないもの (パスが名前で終わらない、NUL を含む等の `InvalidInput`) は [`Error::Io`]。
+fn from_sockat(e: std::io::Error) -> Error {
+    match e.raw_os_error() {
+        Some(code) => Error::Errno(nix::errno::Errno::from_raw(code)),
+        None => Error::Io(e),
+    }
+}
+
 /// Set `FD_CLOEXEC` on the given fd via `fcntl` (= portable defense-in-depth
-/// for L6; darwin lacks SOCK_CLOEXEC so we cannot rely on socket-time flags).
+/// against fd leaks into exec'd children; darwin lacks SOCK_CLOEXEC so we cannot rely on socket-time flags).
 fn set_cloexec<F: AsFd>(fd: &F) -> Result<()> {
     fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).map_err(Error::from)?;
     Ok(())
@@ -73,50 +96,11 @@ fn acquire_name_lock(lock_path: &Path) -> Result<Flock<std::fs::File>> {
 /// `libc::sockaddr_un` 全体サイズから `sun_path` field の offset を引いて
 /// `sun_path` 配列のバイト数 (= macOS 104 / Linux 108) を求め、NUL 終端 1 byte を
 /// 引く。上限が効くのは `sun_path` に渡す引数の長さで、ファイルシステム上のフルパスの
-/// 長さではない (DR-0041 決定 5)。
+/// 長さではない (DR-0041 決定 5)。これより長いパスも sockat が短い綴りで開く。
 pub const fn sun_path_max() -> usize {
     let cap = std::mem::size_of::<libc::sockaddr_un>()
         - std::mem::offset_of!(libc::sockaddr_un, sun_path);
     cap - 1
-}
-
-/// `path` をそのまま `sun_path` に渡せるか。
-fn fits_sun_path(path: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    path.as_os_str().as_bytes().len() <= sun_path_max()
-}
-
-/// `fd` を `path` に bind / connect する (DR-0041 決定 5)。
-///
-/// `path` が `sun_path` に収まれば直接渡す。収まらない時だけ、`path` の dir を開いた
-/// fd を基準に相対名 (= ファイル名) で行う (`raw::sockaddr_op_in_dir`、fork した子
-/// だけが `fchdir` する)。ファイル名自体が `sun_path` に収まらなければ
-/// `ENAMETOOLONG`。
-fn sockaddr_op(op: super::raw::SockAddrOp, fd: BorrowedFd<'_>, path: &Path) -> Result<()> {
-    use super::raw::SockAddrOp;
-    if fits_sun_path(path) {
-        let addr = UnixAddr::new(path).map_err(Error::from)?;
-        return match op {
-            SockAddrOp::Bind => socket::bind(fd.as_raw_fd(), &addr),
-            SockAddrOp::Connect => socket::connect(fd.as_raw_fd(), &addr),
-        }
-        .map_err(Error::from);
-    }
-    let name = path
-        .file_name()
-        .ok_or(Error::Invalid("socket path has no file name"))?;
-    let dir = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    let addr = UnixAddr::new(Path::new(name)).map_err(Error::from)?;
-    let dir_fd = nix::fcntl::open(
-        dir,
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
-        nix::sys::stat::Mode::empty(),
-    )
-    .map_err(Error::from)?;
-    super::raw::sockaddr_op_in_dir(op, fd, dir_fd.as_fd(), &addr)
 }
 
 /// RAII wrapper around `umask(2)`. On Drop the previous mask is restored.
@@ -159,10 +143,10 @@ pub struct UnixSock {
 impl UnixSock {
     /// Verify `parent_of(path)` is mode 0700 and owned by current euid.
     ///
-    /// R5-FB5: 不親切な error 文言 (= 旧版「socket parent directory must be
-    /// mode 0700」だけ) を hint 付きに改善。`--socket /tmp/x.sock` のような
-    /// 安易な指定で kawaz が混乱した issue に対応。文言だけ更新で `ErrorCode`
-    /// 系の構造は触らない。
+    /// error 文言には「socket parent directory must be mode 0700」に加えて
+    /// 次に取る操作の hint を付ける。`--socket /tmp/x.sock` のような
+    /// 安易な指定で利用者が原因を掴めないのを防ぐ。`ErrorCode`
+    /// 系の構造は変えず、文言だけで案内する。
     fn check_parent_dir(path: &Path) -> Result<()> {
         let parent = path
             .parent()
@@ -190,7 +174,7 @@ impl UnixSock {
     }
 
     /// Bind and listen on `path`. Backlog = 5. Sets `umask(0o077)` around
-    /// `bind(2)` so the socket file is created mode `0600`.
+    /// `bind(2)` so the socket file is created mode `0700`.
     ///
     /// 同じ path の重複は bind / name lock の時点で原子的に失敗させる (DR-0041 決定 3)。
     /// name lock (`<name>.lock`) を別のプロセスが持っている、または bind が既存の
@@ -198,7 +182,7 @@ impl UnixSock {
     /// [`Error::SocketExists`]。bind の前に既存の socket file を消さない
     /// (= 確認してから作る 2 段にしない、生死を判定しない)。
     ///
-    /// `path` が `sun_path` に収まらなければ dir の fd 基準の相対名で bind する
+    /// bind は sockat を通すので、`path` が `sun_path` に収まらなくても bind できる
     /// (DR-0041 決定 5)。
     pub fn listen<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
@@ -217,18 +201,12 @@ impl UnixSock {
 
         let mut bound = false;
         let result = (|| -> Result<OwnedFd> {
-            let fd = socket::socket(
-                AddressFamily::Unix,
-                SockType::Stream,
-                SockFlag::empty(),
-                None,
-            )
-            .map_err(Error::from)?;
-            set_cloexec(&fd)?;
             let _umask = UmaskGuard::set(nix::sys::stat::Mode::from_bits_truncate(0o077));
-            sockaddr_op(super::raw::SockAddrOp::Bind, fd.as_fd(), &path)?;
+            let fd = OwnedFd::from(sockat::bind(&path).map_err(from_sockat)?);
             bound = true;
             drop(_umask);
+            // sockat は std と同じく system の上限の backlog で listen する。listen 中の
+            // socket への listen(2) は Linux / XNU とも backlog を置き換えるので、ここで 5 にする。
             socket::listen(&fd, Backlog::new(5).map_err(Error::from)?).map_err(Error::from)?;
             Ok(fd)
         })();
@@ -365,7 +343,7 @@ impl UnixSock {
     /// `accept(2)` + `FD_CLOEXEC` set via fcntl. Returns the client fd.
     pub fn accept(&self) -> Result<OwnedFd> {
         let raw_fd = socket::accept(self.fd_ref().as_raw_fd()).map_err(Error::from)?;
-        // L6: brief window between accept and fcntl. hyoui is single-threaded
+        // Brief window between accept and fcntl. hyoui is single-threaded
         // so no realistic race.
         let owned = crate::sys::raw::own_raw_fd(raw_fd);
         set_cloexec(&owned)?;
@@ -407,20 +385,13 @@ pub fn peer_pid(stream: &std::os::unix::net::UnixStream) -> std::io::Result<u32>
 
 /// Connect a fresh Unix-domain socket to `path`. Returns the connected fd.
 ///
-/// `path` が `sun_path` に収まらなければ dir の fd 基準の相対名で connect する
-/// (DR-0041 決定 5)。
+/// connect は sockat の通常の口 `sockat::connect` を通すので、`path` が `sun_path` に
+/// 収まらなくても届く (DR-0041 決定 5)。fork はしない。bind / connect がどこまで届くかは
+/// sockat の文書が正本。
 pub fn connect<P: AsRef<Path>>(path: P) -> Result<OwnedFd> {
-    let fd = socket::socket(
-        AddressFamily::Unix,
-        SockType::Stream,
-        SockFlag::empty(),
-        None,
-    )
-    .map_err(Error::from)?;
-    // L6: set FD_CLOEXEC on client fd (portable).
-    set_cloexec(&fd)?;
-    sockaddr_op(super::raw::SockAddrOp::Connect, fd.as_fd(), path.as_ref())?;
-    Ok(fd)
+    sockat::connect(path)
+        .map(OwnedFd::from)
+        .map_err(from_sockat)
 }
 
 /// Connect like [`connect`], but fail instead of waiting when the listener's
@@ -429,21 +400,9 @@ pub fn connect<P: AsRef<Path>>(path: P) -> Result<OwnedFd> {
 /// A full backlog is reported as `ECONNREFUSED` on macOS and `EAGAIN` on Linux
 /// (Linux blocks a blocking AF_UNIX connect until the peer accepts, with no timeout).
 pub fn connect_no_wait<P: AsRef<Path>>(path: P) -> Result<OwnedFd> {
-    let fd = socket::socket(
-        AddressFamily::Unix,
-        SockType::Stream,
-        SockFlag::empty(),
-        None,
-    )
-    .map_err(Error::from)?;
-    set_cloexec(&fd)?;
-    let flags = OFlag::from_bits_retain(fcntl(&fd, FcntlArg::F_GETFL).map_err(Error::from)?);
-    // O_NONBLOCK は open file description の flag なので、fork した子が connect する
-    // 経路 (`sockaddr_op`) でも効く。
-    fcntl(&fd, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK)).map_err(Error::from)?;
-    sockaddr_op(super::raw::SockAddrOp::Connect, fd.as_fd(), path.as_ref())?;
-    fcntl(&fd, FcntlArg::F_SETFL(flags)).map_err(Error::from)?;
-    Ok(fd)
+    let stream = sockat::connect_nonblocking(path).map_err(from_sockat)?;
+    stream.set_nonblocking(false).map_err(Error::from)?;
+    Ok(OwnedFd::from(stream))
 }
 
 /// [`connect`] して `std::os::unix::net::UnixStream` にする (= 長いパスでも届く口)。
@@ -459,23 +418,14 @@ pub fn connect_stream<P: AsRef<Path>>(path: P) -> Result<std::os::unix::net::Uni
 /// (= 長いパスでも bind できる口、DR-0041 決定 5)。
 ///
 /// [`UnixSock::listen`] と違い、親 dir の検査・name lock・`umask` は持たない
-/// (= 呼び出し側が置き場と排他を持つ socket 用)。既にファイルがあれば `EADDRINUSE`。
+/// (= 呼び出し側が置き場と排他を持つ socket 用)。backlog は std と同じ。既にファイルが
+/// あれば `EADDRINUSE`。
 ///
 /// # Errors
 ///
 /// socket の作成・bind・listen が失敗した時。
 pub fn bind_listener<P: AsRef<Path>>(path: P) -> Result<std::os::unix::net::UnixListener> {
-    let fd = socket::socket(
-        AddressFamily::Unix,
-        SockType::Stream,
-        SockFlag::empty(),
-        None,
-    )
-    .map_err(Error::from)?;
-    set_cloexec(&fd)?;
-    sockaddr_op(super::raw::SockAddrOp::Bind, fd.as_fd(), path.as_ref())?;
-    socket::listen(&fd, Backlog::new(128).map_err(Error::from)?).map_err(Error::from)?;
-    Ok(std::os::unix::net::UnixListener::from(fd))
+    sockat::bind(path).map_err(from_sockat)
 }
 
 #[cfg(test)]
@@ -483,6 +433,12 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use tempfile::TempDir;
+
+    /// `path` をそのまま `sun_path` に渡せるか。
+    fn fits_sun_path(path: &Path) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes().len() <= sun_path_max()
+    }
 
     fn make_0700_dir() -> TempDir {
         let dir = TempDir::new().expect("tempdir");
@@ -585,7 +541,7 @@ mod tests {
         assert!(matches!(err, Error::Precondition(_)));
     }
 
-    /// R5-FB5: parent mode 0700 違反時のエラー文言が next-action hint を
+    /// parent mode 0700 違反時のエラー文言が next-action hint を
     /// 含むこと (= 旧版は「must be mode 0700」だけで、初見ユーザがどこを
     /// 直せばいいかわからなかった)。文言の正本は `check_parent_dir` の
     /// `Error::Precondition` リテラル。
@@ -639,7 +595,7 @@ mod tests {
         let dir = make_0700_dir();
         let path = dir.path().join("dead.sock");
         let lock_path = path.with_extension("lock");
-        drop(std::os::unix::net::UnixListener::bind(&path).expect("leave a dead socket"));
+        drop(sockat::bind(&path).expect("leave a dead socket"));
         std::fs::File::create(&lock_path).expect("dead daemon's lock file");
         let ino = std::fs::metadata(&path).unwrap().ino();
 
@@ -663,7 +619,7 @@ mod tests {
     fn listen_on_a_lockless_socket_fails_without_leaving_a_lock_file() {
         let dir = make_0700_dir();
         let path = dir.path().join("orphan.sock");
-        drop(std::os::unix::net::UnixListener::bind(&path).expect("leave an orphan socket"));
+        drop(sockat::bind(&path).expect("leave an orphan socket"));
         let err = UnixSock::listen(&path).expect_err("must fail on the orphan socket");
         assert!(matches!(err, Error::SocketExists(_)), "err: {err:?}");
         assert!(path.exists());
@@ -674,8 +630,11 @@ mod tests {
     #[test]
     fn a_failed_listen_removes_only_its_own_lock_file() {
         let dir = make_0700_dir();
-        // ファイル名だけで sun_path を超える = bind が ENAMETOOLONG で失敗する。
-        let name = format!("{}.sock", "n".repeat(sun_path_max()));
+        // socket のファイル名をファイルシステムの上限 (NAME_MAX、255 バイト) より長くし、
+        // lock file の名前 (`n.lock`) は短くする = lock file は作れて、bind だけがどの経路でも
+        // ENAMETOOLONG で失敗する。ファイル名がどこまで届くかは sockat の経路で変わるので、
+        // 経路に依らない上限で失敗させる (DR-0041 決定 5)。
+        let name = format!("n.{}", "s".repeat(254));
         let path = dir.path().join(name);
         let err = UnixSock::listen(&path).expect_err("too long a file name");
         assert!(
@@ -698,8 +657,8 @@ mod tests {
         (base, deep)
     }
 
-    /// フルパスが `sun_path` の上限を超えても、dir の fd 基準の相対名で bind / connect
-    /// できる (DR-0041 決定 5)。親の cwd は変わらない。
+    /// フルパスが `sun_path` の上限を超えても bind / connect できる (DR-0041 決定 5)。
+    /// プロセスの cwd は変わらない。
     #[test]
     fn a_path_longer_than_sun_path_binds_and_connects() {
         let (_base, deep) = deep_0700_dir();
@@ -713,7 +672,7 @@ mod tests {
         assert_eq!(
             mode & 0o077,
             0,
-            "umask 077 applies in the forked child: {mode:o}"
+            "umask 077 applies on the long-path route: {mode:o}"
         );
         let client = connect(&path).expect("connect to a long path");
         let accepted = server.accept().expect("accept the long-path client");
@@ -759,8 +718,37 @@ mod tests {
         );
     }
 
+    /// listener と connect の fd は close-on-exec を持ち (= exec した子へ fd を漏らさない)、`connect_no_wait` はブロック
+    /// する fd を返す。短いパス (std に渡る) と長いパス (sockat の経路) の両方で。
+    #[test]
+    fn socket_fds_are_cloexec_and_connect_no_wait_returns_a_blocking_fd() {
+        let short = make_0700_dir();
+        let (_base, deep) = deep_0700_dir();
+        for dir in [short.path(), deep.as_path()] {
+            let path = dir.join("fds.sock");
+            let server = UnixSock::listen(&path).expect("listen");
+            assert!(has_cloexec(&server.as_fd()), "listener: {}", path.display());
+            let client = connect(&path).expect("connect");
+            assert!(has_cloexec(&client), "connect: {}", path.display());
+            let no_wait = connect_no_wait(&path).expect("connect_no_wait");
+            assert!(has_cloexec(&no_wait), "connect_no_wait: {}", path.display());
+            let flags = nix::fcntl::OFlag::from_bits_retain(
+                fcntl(&no_wait, FcntlArg::F_GETFL).expect("F_GETFL"),
+            );
+            assert!(
+                !flags.contains(nix::fcntl::OFlag::O_NONBLOCK),
+                "connect_no_wait must return a blocking fd: {}",
+                path.display()
+            );
+            let other = dir.join("fds-std.sock");
+            let listener = bind_listener(&other).expect("bind_listener");
+            assert!(has_cloexec(&listener), "bind_listener: {}", other.display());
+        }
+    }
+
     /// 長いパスの bind を複数スレッドから同時に行っても、各スレッドが自分の socket を
-    /// bind する (= fork した子だけが cwd を変え、親のスレッドの相対パス解決を巻き込まない)。
+    /// bind する (= 長いパスの経路はプロセスの cwd を変えず、他のスレッドの相対パス解決を
+    /// 巻き込まない)。
     #[test]
     fn long_path_binds_from_many_threads_do_not_interfere() {
         let (_base, deep) = deep_0700_dir();

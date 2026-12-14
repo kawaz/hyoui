@@ -114,8 +114,8 @@ fn record_help_outputs_parent_usage() {
     assert!(stdout.contains("list"), "help must list list: {stdout}");
 }
 
-/// 引数なしの `record` は exit 0 で親 help を表示する (= cli-design-preferences:
-/// 「引数なし実行時は --help を表示」、help 経路は SUCCESS)。
+/// 引数なしの `record` は exit 0 で親 help を表示する (= 引数なし実行時は
+/// --help を表示する CLI の方針、help 経路は SUCCESS)。
 #[test]
 fn record_no_args_outputs_parent_usage() {
     let (code, stdout, _stderr) = run(&["record"]);

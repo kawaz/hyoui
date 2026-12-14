@@ -11,18 +11,18 @@
 //!   (= `daemon::control::handle_client_frame` の `TYPE_RAW_DATA` 分岐)
 //! - したがって handler の責務は「spec を bytes に正規化する」ことに限定される
 //!
-//! 例外 (= 別 task で実装):
-//! - `wait:` / `wait-idle:` は本 module の対象外 (= task #17、別 control message)
+//! 例外:
+//! - `wait:` / `wait-idle:` は本 module の対象外 (= 別 control message で扱う)
 //!
-//! ## task #21 (= file: spec の path validation / セキュリティ視点)
+//! ## file: spec の path validation (セキュリティ視点)
 //!
-//! 本 module の [`handle_file`] は task #21 でセキュリティ視点の防御を追加した。
+//! 本 module の [`handle_file`] はセキュリティ視点の防御を持つ。
 //! 脅威モデルと採用した防御方針:
 //!
 //! - daemon 側は client が送る bytes をそのまま PTY に流すだけで、file path
 //!   そのものを daemon に渡さない (= path 解釈は **client 側** で完結する)
 //! - したがって elevated 権限の daemon に任意 path を読ませる経路は最初から
-//!   無い。本 task の脅威モデルは下記 4 つに絞った:
+//!   無い。脅威モデルは下記 4 つに絞った:
 //!   1. 巨大 file 誤指定 → daemon に超大 bytes を送って memory 枯渇 DoS
 //!   2. typo で sensitive file (= `/etc/passwd` 等) を誤って送信
 //!   3. symlink traversal による意図しない path 到達
@@ -39,10 +39,10 @@
 //! - **空 file の warning**: bytes を 1 byte も送らないので意図に反する可能性が
 //!   ある。stderr に warning を出して **続行** (= UX 優先、abort はしない)
 //!
-//! 採用見送り (= 別 task で検討):
+//! 採用見送り:
 //!
 //! - sensitive path (= `/etc/`, `~/.ssh/` 等) の warning: 誤検知が多く UX 悪化
-//!   懸念。task #22 で UX 整備と合わせて検討
+//!   懸念
 //! - path canonicalization の error message への露出: debug log 経路で逆に
 //!   情報漏洩リスクがあるので、error message には元の path のみを残す
 
@@ -80,7 +80,7 @@ pub fn handle_hex(bytes: &[u8]) -> Vec<u8> {
 /// `path == "-"` (= stdin) のときは stdin から bytes を読み切る。それ以外は
 /// 通常 file として読み込む。
 ///
-/// task #21 (= path validation セキュリティ視点) で以下の防御を追加:
+/// path validation (セキュリティ視点) として以下の防御を持つ:
 ///
 /// - **size 上限**: `max_bytes` 引数を超える file は read 前に reject (= metadata
 ///   の size を先に見て、巨大 file を読み始めてから止める動きを回避)。`max_bytes
@@ -292,7 +292,7 @@ pub fn handle_key(name: &str) -> Result<Vec<u8>, String> {
         return Ok(bytes.to_vec());
     }
 
-    // task #22: edit distance 1 以下で類似 key 名を suggest。
+    // edit distance 1 以下で類似 key 名を suggest。
     // 候補は基本名 (= ASCII alias) のみ。Unicode alias は提案しない (= ユーザに
     // ASCII 名で覚えてもらうほうが grep / completion で扱いやすい)。
     let base = format!(
@@ -407,7 +407,7 @@ fn normalize_modifier_prefix(name: &str) -> String {
     if let Some(rest) = name.strip_prefix('^') {
         return format!("C-{rest}");
     }
-    // task #22: Unicode 修飾 alias (DR-0006 §8.4)。
+    // Unicode 修飾 alias (DR-0006 §8.4)。
     // `⌃` = Ctrl、`⌥`/`⎇` = Alt/Option/Meta。modifier の直後に区切り `-`/`+` を
     // 任意で許す (= `⌃-X` / `⌃X` / `⌃+X` を全て `C-X` に正規化)。
     // `⌘` (Command)、`⇧` (Shift)、`❖`/`Win` (Super) は MVP 未対応 — そのまま素通し
@@ -490,7 +490,7 @@ fn ctrl_byte(rest: &str) -> Option<u8> {
 
 /// 名前付き key (= 修飾なし) を escape sequence に変換。case-insensitive。
 ///
-/// task #22 で DR-0006 §8.4 の Unicode alias (= `↩` / `⏎` / `⎋` 等) を追加した。
+/// DR-0006 §8.4 の Unicode alias (= `↩` / `⏎` / `⎋` 等) も受け付ける。
 /// Unicode は to_ascii_lowercase で変化しないので、ASCII alias と同じ match arm に
 /// そのまま列挙できる (= match は code-point 単位、大小は ASCII 範囲のみ判定)。
 fn named_key_bytes(name: &str) -> Option<&'static [u8]> {
@@ -729,7 +729,7 @@ mod tests {
         assert!(err.contains("空"), "got: {err}");
     }
 
-    // --- task #22: Unicode key alias (DR-0006 §8.4) ---
+    // --- Unicode key alias (DR-0006 §8.4) ---
 
     #[test]
     fn key_unicode_alias_enter() {
@@ -790,7 +790,7 @@ mod tests {
         assert!(err.contains("未知のキー名"), "got: {err}");
     }
 
-    // --- task #22: key 名 typo suggest ---
+    // --- key 名 typo suggest ---
 
     #[test]
     fn key_typo_suggests_enter() {
@@ -846,7 +846,7 @@ mod tests {
         assert!(err.contains("exceeds limit"), "got: {err}");
     }
 
-    /// task #21: `--max-file-bytes` で override されたときに、default より小さい
+    /// `--max-file-bytes` で override されたときに、default より小さい
     /// 上限でも reject されることを確認。CLI flag 経路の動作保証。
     #[test]
     fn file_custom_max_bytes_rejected() {
@@ -858,7 +858,7 @@ mod tests {
         assert!(err.contains("exceeds limit 8"), "got: {err}");
     }
 
-    /// task #21: `max_bytes == 0` は無制限扱い (= size check を skip)。
+    /// `max_bytes == 0` は無制限扱い (= size check を skip)。
     #[test]
     fn file_zero_max_bytes_unlimited() {
         let dir = tempfile::TempDir::new().expect("tempdir");
@@ -868,7 +868,7 @@ mod tests {
         assert_eq!(got, b"any content");
     }
 
-    /// task #21: directory を file: で指定したら error。
+    /// directory を file: で指定したら error。
     #[test]
     fn file_directory_rejected() {
         let dir = tempfile::TempDir::new().expect("tempdir");
@@ -877,7 +877,7 @@ mod tests {
         assert!(err.contains("directory"), "got: {err}");
     }
 
-    /// task #21: symlink to regular file は accept (= follow した先が regular なら OK)。
+    /// symlink to regular file は accept (= follow した先が regular なら OK)。
     #[cfg(unix)]
     #[test]
     fn file_symlink_to_regular_file_accepted() {
@@ -890,7 +890,7 @@ mod tests {
         assert_eq!(got, b"via symlink");
     }
 
-    /// task #21: symlink to directory は reject (= follow した先が directory)。
+    /// symlink to directory は reject (= follow した先が directory)。
     #[cfg(unix)]
     #[test]
     fn file_symlink_to_directory_rejected() {
@@ -903,7 +903,7 @@ mod tests {
         assert!(err.contains("regular file ではありません"), "got: {err}");
     }
 
-    /// task #21: device file (= /dev/null) は reject。
+    /// device file (= /dev/null) は reject。
     /// /dev/null は char device で、socket でも fifo でもないが metadata.is_file()
     /// が false になる代表例。CI / 開発環境で確実に存在する。
     #[cfg(unix)]
@@ -918,7 +918,7 @@ mod tests {
         assert!(err.contains("regular file ではありません"), "got: {err}");
     }
 
-    /// task #21: 空 file は warning を出して bytes 空で続行する (= abort しない)。
+    /// 空 file は warning を出して bytes 空で続行する (= abort しない)。
     /// warning 文言の検証は stderr capture が必要だが、本 test では「error にならず
     /// 空 Vec が返る」ことだけを確認する (= warning は副作用、handler の戻り値で
     /// 表現しない方針)。

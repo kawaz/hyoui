@@ -38,7 +38,7 @@ pub(in crate::daemon) struct ExecuteCtx<'a> {
 /// [`EffectKind::TtyWrite`] の idle timeout (ms)。
 ///
 /// 値の正本は raw_data 経路の既存挙動 (= `control.rs` が使っていた
-/// `MASTER_WRITE_IDLE_TIMEOUT_MS = 500`、DR-0016 §4 / R5-C3)。execute layer への移設に
+/// `MASTER_WRITE_IDLE_TIMEOUT_MS = 500`、DR-0016 §4)。execute layer への移設に
 /// 伴い本 module で保持する。
 pub(in crate::daemon) const MASTER_WRITE_IDLE_TIMEOUT_MS: u32 = 500;
 
@@ -83,7 +83,7 @@ pub(in crate::daemon) fn execute(effects: Vec<Effect>, ctx: &mut ExecuteCtx<'_>)
                     debug_assert!(false, "execute: TtyWrite が来たが ctx.pty が None");
                     continue;
                 };
-                // DR-0016 §4 / R5-C3: master fd は NONBLOCK。EAGAIN (= 子の line
+                // DR-0016 §4: master fd は NONBLOCK。EAGAIN (= 子の line
                 // discipline buffer 満杯) は poll(POLLOUT) で待ち、forward progress が
                 // idle timeout 続けて無いときだけ IdleTimeout を返す。結果の解釈
                 // (record / ack / disconnect) は EffectOutcome::TtyWrite を受けた

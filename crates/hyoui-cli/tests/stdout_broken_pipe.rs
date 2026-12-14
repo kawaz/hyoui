@@ -1,5 +1,5 @@
 //! stdout の読み手が先に去ったとき (= `hyoui status | head -5`) に panic しないことの
-//! 回帰 test (issue 2026-07-30)。
+//! 回帰 test。
 //!
 //! Rust runtime は起動時に SIGPIPE を SIG_IGN にするため、素の `println!` は EPIPE で
 //! `failed printing to stdout: Broken pipe` panic (= exit 101) になる。hyoui は

@@ -102,6 +102,30 @@ mod imp {
     }
 }
 
+/// 子 `pid` に、まだ回収されていない停止の報告があるか (= `waitpid(WUNTRACED)` が次に
+/// `Stopped` を返す状態か) を、報告を消費せずに確かめる。待たない (`WNOHANG`)。
+///
+/// `WNOWAIT` で覗くだけなので、停止の報告も終了の報告も wait queue に残る。後続の
+/// `waitpid` がそのまま観測できる (= 確認のために子の終了の報告を取ってしまい、本来の
+/// 回収者が ECHILD で子を見失うことが起きない)。`WEXITED` を指定しないので、終わった子は
+/// 「停止の報告なし」として扱う。nix の `waitid` は macOS で未提供のため libc を直接使う。
+pub fn has_unreaped_stop(pid: i32) -> bool {
+    // SAFETY: siginfo_t は全ビット 0 が有効な POD。waitid は有効な out ポインタに書くだけ。
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WSTOPPED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    // WNOHANG で該当する報告が無い時も 0 を返し、info は 0 のまま残る (CLD_STOPPED は 0 で
+    // ない)。対象は P_PID で `pid` に絞っているので si_code だけを見る (si_pid は Linux の
+    // libc では unsafe な accessor で、見なくても判定は変わらない)。
+    rc == 0 && info.si_code == libc::CLD_STOPPED
+}
+
 /// 子 `pid` が exit するまで block して待つ。`WNOWAIT` なので reap せず zombie の
 /// まま残す (= 後続の `waitpid` が exit を観測できる)。nix の `waitid` は macOS で
 /// 未提供のため libc を直接使う。test が「時間に依存せず zombie を作る」ための道具。

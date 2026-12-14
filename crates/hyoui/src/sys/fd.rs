@@ -101,7 +101,7 @@ pub trait FdExt: AsFd {
     /// `poll(POLLOUT)` until each chunk either succeeds or the **per-chunk**
     /// timeout `idle_timeout_ms` elapses without forward progress.
     ///
-    /// Semantics (R5-C3): `idle_timeout_ms` is **reset on every successful
+    /// Semantics: `idle_timeout_ms` is **reset on every successful
     /// `write(2)`**, so a slow-but-progressing reader (= legitimate large
     /// paste being consumed steadily by the child's line discipline) is not
     /// punished. Only a reader that makes **zero progress** for the entire
@@ -117,7 +117,7 @@ pub trait FdExt: AsFd {
     /// daemon would silently DropClient on any large input frame whenever
     /// the child's PTY line discipline buffer (typically 4–8 KiB) is
     /// transiently full. See `docs/decisions/DR-0008-protocol-design.md`
-    /// (raw_data hot path) and R5-Kernel C1.
+    /// (raw_data hot path).
     fn write_all_with_idle_timeout(
         &self,
         data: &[u8],
@@ -230,7 +230,6 @@ mod tests {
 
     #[test]
     fn write_empty_to_stdout_succeeds() {
-        // mirrors ffi_wbtest.mbt: "io_write: empty bytes to stdout returns 0"
         let stdout = std::io::stdout();
         let fd: BorrowedFd<'_> = stdout.as_fd();
         fd.write_all(b"").expect("write 0 bytes");
@@ -238,11 +237,11 @@ mod tests {
 
     #[test]
     fn read_closed_fd_errors() {
-        // mirrors ffi_wbtest.mbt: "io_read: invalid fd returns -1".
+        // Reading an invalid fd must fail.
         //
         // `BorrowedFd::borrow_raw(-1)` panics in modern std (`-1` is a
-        // reserved sentinel). Reproduce the spirit by reading from a fd
-        // that has been explicitly closed (which yields EBADF). The
+        // reserved sentinel), so read from a fd that has been explicitly
+        // closed instead (which yields EBADF). The
         // `borrow_raw` is funnelled through [`raw::borrow_raw_fd`] so this
         // file remains `unsafe`-free.
         let (rd, _wr) = nix::unistd::pipe().expect("pipe");
@@ -259,12 +258,11 @@ mod tests {
 
     #[test]
     fn set_nonblocking_on_pipe() {
-        // mirrors ffi_wbtest.mbt: "io_set_nonblocking: works on pty master fd"
         let (rd, _wr) = nix::unistd::pipe().expect("pipe");
         rd.set_nonblocking(true).expect("set nonblocking");
     }
 
-    /// R5-C3 regression: a NONBLOCK fd whose peer drains data steadily must
+    /// Regression: a NONBLOCK fd whose peer drains data steadily must
     /// not be flagged as a slow-reader. `write_all_with_idle_timeout` should
     /// transparently retry on EAGAIN via `poll(POLLOUT)` and complete the
     /// full write.
@@ -328,7 +326,7 @@ mod tests {
         let _ = reader.join();
     }
 
-    /// R5-C3 regression: when the peer never reads, the helper must give up
+    /// Regression: when the peer never reads, the helper must give up
     /// after `idle_timeout_ms` of zero forward progress instead of looping
     /// forever or returning a misleading EAGAIN error.
     ///
@@ -377,7 +375,7 @@ mod tests {
         drop(rd);
     }
 
-    /// R5-C3 corollary: empty payload is a no-op and never times out.
+    /// Corollary: empty payload is a no-op and never times out.
     #[test]
     fn master_write_empty_payload_is_noop() {
         use crate::sys::pty::Pty;

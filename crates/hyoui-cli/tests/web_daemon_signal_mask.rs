@@ -116,7 +116,7 @@ fn web_daemon_supervise_started_with_blocked_sigterm_still_stops_on_sigterm() {
     // 通知で受ける手段が無いので、期限付きで繰り返し繋ぐ。
     let socket = dir.path().join("web").join("run").join("supervisor.sock");
     let deadline = Instant::now() + DEADLINE;
-    while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+    while sockat::connect(&socket).is_err() {
         if Instant::now() >= deadline {
             let _ = wait_exit(child, Duration::ZERO);
             panic!("監督者の制御 socket に繋がらない: {}", socket.display());

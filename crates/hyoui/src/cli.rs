@@ -18,8 +18,7 @@
 //! Initially supported subcommands:
 //!
 //! * `run` — execute a child command inside a PTY as a transparent proxy.
-//!   Mirrors the original (single-command) bootstrap CLI; the child argv goes
-//!   after a `--` separator: `hyoui run [opts] -- cmd [args...]`.
+//!   The child argv goes after a `--` separator: `hyoui run [opts] -- cmd [args...]`.
 //! * `completion <shell>` — print a shell completion script.
 //!
 //! Reserved (not yet implemented): `tx` for socket-based remote control
@@ -468,7 +467,7 @@ pub struct AttachConfig {
 /// `detach` subcommand configuration (DR-0020 §4)。
 ///
 /// CLI の detach は常に **all** (= この session の全 attach client を引き剥がす)。
-/// `--target=self|others` は CLI から出さない (Fable review M1 2026-06-12):
+/// `--target=self|others` は CLI から出さない:
 /// detach CLI は一時接続で daemon に Detach を送る構造のため、self は「一時接続が
 /// 自分を切る」no-op、others は「一時接続以外 ≒ 全部」となり all と実質同義で、
 /// flag として嘘になる。中から自分の端末を一時的に離すのは attach の Ctrl+Z ガード
@@ -520,7 +519,7 @@ pub enum ListFormat {
     Jsonl,
 }
 
-/// `list` subcommand configuration (R5-H3)。
+/// `list` subcommand configuration。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ListConfig {
     /// 出力 format (= default Plain、`--format=jsonl` で JSON Lines)。
@@ -692,7 +691,7 @@ pub enum StatusFormat {
     /// Plain text (= human readable、default)。`key: value` 1 行ごと
     #[default]
     Plain,
-    /// JSON (= scripting / jq 用、1 行 JSON object) — H5
+    /// JSON (= scripting / jq 用、1 行 JSON object)
     Json,
 }
 
@@ -705,7 +704,7 @@ pub struct StatusConfig {
     pub session_id: Option<String>,
     /// `--index=N` session selector (= mtime 昇順、1=最古 / -1=最新)。
     pub index: Option<i32>,
-    /// `--format=plain|json` (= default `Plain`、H5: scripting で grep/cut の罠回避)。
+    /// `--format=plain|json` (= default `Plain`、json は scripting で grep/cut の罠を避けるため)。
     pub format: StatusFormat,
 }
 
@@ -815,9 +814,9 @@ pub enum ScreenDumpCliFormat {
 ///
 /// MVP では `--layer=visible` のみが daemon で実装済。`scrollback` / `both` は
 /// forward-compat な CLI 側 enum として用意するが、現状 daemon が `layer-not-implemented`
-/// を返す。本タスクでは visible のみ送信する CLI とし、`scrollback` / `both` は
-/// 別 task で配線する (cli-design-preferences の `--enable/--disable` パターンではなく、
-/// 値選択型なので forward-compat variant として CLI 段で reject)。
+/// を返す。CLI は visible のみ送信し、`scrollback` / `both` は
+/// daemon 側の実装後に配線する (bool の `--enable/--disable` 対ではなく値選択型なので、
+/// forward-compat variant として CLI 段で reject)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum ScreenDumpCliLayer {
@@ -1210,7 +1209,7 @@ pub enum Command {
     /// `lock` 親 subcommand (= DR-0006 §7、自動操作排他の低レベル primitive)。
     ///
     /// 子: `acquire` / `release`。`tx` (= 子 process 起動と lock を組み合わせる
-    /// wrapper) は別 task。
+    /// wrapper) は未実装。
     Lock(LockCommand),
     /// `unlock <session> --token=<T>` — `lock release` の alias (= DR-0006 §7)。
     ///
@@ -1226,8 +1225,8 @@ pub enum Command {
     /// `record` 親 subcommand (= DR-0016 §2、tty I/O timeline 録画)。
     ///
     /// 子: `start` / `stop` / `list`。protocol 層では `record-v1` cap 必須。
-    /// 各 subcommand の executor は本 commit (Phase 7) では protocol message を
-    /// 構築・送信できる構造のみ、daemon 側 hook 配線は Phase 4 で行う。
+    /// 各 subcommand の executor は protocol message を構築・送信し、録画そのものは
+    /// daemon 側 (`daemon/record.rs`) が行う。
     Record(RecordCommand),
     /// `config` 親 subcommand (= 子: `path` / `show`、DR-0024 の config ファイル閲覧)。
     Config(ConfigCommand),
@@ -1298,9 +1297,8 @@ pub fn parse_args(args: &[String]) -> Command {
         // Reserved for future stages.
         //
         // `tx` は DR-0006 §7 の自動操作排他 wrapper (= 子 process 起動 + env 注入 +
-        // 子 exit で自動 unlock)。`lock` / `unlock` は実装済 (= task #20)、tx 本体は
-        // `--process-bound` 等の daemon-side 機能が要るので別 task に切り出し中。
-        // 詳細は `docs/issue/2026-05-27-tx-lock-unlock-cli-subcommands.md` 参照。
+        // 子 exit で自動 unlock)。`lock` / `unlock` は実装済、tx 本体は
+        // `--process-bound` 等の daemon-side 機能が要るので未実装。
         "tx" => Command::Error(format!(
             "subcommand `{head}` is reserved but not yet implemented"
         )),
@@ -1608,7 +1606,7 @@ fn parse_kill(args: &[String]) -> Command {
         1 => {
             // kawaz 方針: 位置引数は数字でも session-id 扱い (= index は --index=N 専用)。
             let pos = positionals.into_iter().next().unwrap();
-            // R5-AUD-C2: session_id を validate (= path traversal 早期 reject)
+            // session_id を validate (= path traversal 早期 reject)
             if let Err(e) = validate_session_id(&pos) {
                 return Command::Error(format!("kill: {e}"));
             }
@@ -1743,7 +1741,7 @@ where
         }
         1 => {
             let sid = positionals.into_iter().next().unwrap();
-            // R5-AUD-C2: positional session_id を validate (= path traversal 早期 reject)
+            // positional session_id を validate (= path traversal 早期 reject)
             if let Err(e) = validate_session_id(&sid) {
                 return Err(Command::Error(format!("{name}: {e}")));
             }
@@ -1950,7 +1948,7 @@ fn parse_tail(args: &[String]) -> Command {
             follow = true;
             Ok(false)
         }
-        // primary は `--strip-ansi` (= 長形、cli-design-preferences)。`--strip` は
+        // primary は `--strip-ansi` (= 略さない長形を正とする)。`--strip` は
         // DR-0006 §11 由来の alias として受理し続ける。
         "--strip" | "--strip-ansi" => {
             strip_ansi = true;
@@ -2081,11 +2079,11 @@ fn parse_wait(args: &[String]) -> Command {
     // positionals: socket / index あり (= 明示 selector) → pattern 1 個だけ、
     // それ以外 (= session_id 位置引数) → 2 個 (= session_id, pattern)。
     //
-    // DR-0020 §2 + Fable review C1 (2026-06-12): `$HYOUI_SESSION_ID` (= 中から実行)
+    // DR-0020 §2: `$HYOUI_SESSION_ID` (= 中から実行)
     // は **positional に明示 session id が無いときだけ** self に効く (= 明示 > env)。
-    // 旧実装は env set で selector 確定扱いにしたため、positional 2 個
+    // env が set されているだけで selector 確定扱いにすると、positional 2 個
     // (= `hyoui wait beta 'x'`) が「余分な positional」エラーになり、中から
-    // 別 session への明示 wait が壊れていた。env なし時の挙動は従来と不変。
+    // 別 session への明示 wait ができなくなる。
     let explicit_selector = socket.is_some() || index.is_some();
     let (session_id, pattern) = match (explicit_selector, positionals.len()) {
         (true, 0) => {
@@ -2126,7 +2124,7 @@ fn parse_wait(args: &[String]) -> Command {
             // 明示 session id + pattern (= env の有無に関わらず明示が優先)。
             let pattern = positionals.pop().expect("non-empty");
             let sid = positionals.pop().expect("non-empty");
-            // R5-AUD-C2: positional session_id を validate (= path traversal 早期 reject)
+            // positional session_id を validate (= path traversal 早期 reject)
             if let Err(e) = validate_session_id(&sid) {
                 return Command::Error(format!("wait: {e}"));
             }
@@ -2219,7 +2217,7 @@ fn parse_duration_ns_signed(s: &str) -> Result<i128, String> {
         if pos >= chars.len() {
             break;
         }
-        // group 区切り符号 (= D5: 先頭 group の前に sign は不可 = grammar 違反)
+        // group 区切り符号 (= 先頭 group の前に sign は不可 = grammar 違反)
         let mut new_group = false;
         match chars[pos] {
             '+' | '-' => {
@@ -2254,7 +2252,7 @@ fn parse_duration_ns_signed(s: &str) -> Result<i128, String> {
             }
             // grammar 上、component の前は `+` / `-` か whitespace か EOF のみ。
             // それ以外の文字 (= `_` / `.` / alpha など) が残っているのは trailing
-            // junk または unit 直後の不正な char → 明示 error にする (D2/D3)。
+            // junk または unit 直後の不正な char → 明示 error にする。
             return Err(format!(
                 "unexpected character {:?} at position {pos} in {s:?} \
                  (component separator must be '+' / '-' / whitespace)",
@@ -2275,7 +2273,7 @@ fn parse_duration_ns_signed(s: &str) -> Result<i128, String> {
             .ok_or("duration component overflow")?;
         if frac_billion > 0 {
             // frac_billion は (frac × 1e9) の整数表現。ns_mul を掛けて 1e9 で割れば
-            // 「frac × unit_ns」を整数精度で得られる (= D4: 旧 f64 経由を排除)。
+            // 「frac × unit_ns」を整数精度で得られる (= f64 を経由しない)。
             let frac_ns: i128 = (frac_billion as i128)
                 .checked_mul(ns_mul)
                 .ok_or("frac component overflow")?
@@ -2308,12 +2306,11 @@ fn skip_spaces(chars: &[char], start: usize) -> usize {
 /// - `digits := DIGIT (DIGIT | '_')*` (= 必ず DIGIT で始まり、以降 `_` を separator として許容)
 /// - `'_' を先頭` / `'_' 連続` / `数字なしの '_' のみ` は **error**
 /// - `('.' digits)?` (= 小数点を入れたら必ず 1 桁以上の digits が続く)
-/// - 旧実装 (Round3 まで) は `_5s` / `1.s` / `1h_2m` を silently 通していた。grammar
-///   通りに厳格化 (= レビュー指摘 D2/D3)
+/// - `_5s` / `1.s` / `1h_2m` は grammar 通りに error にする (= 黙って通さない)
 ///
 /// 戻り値: `(int_part_i64, frac_part_in_per_billion_i64, new_pos)`。
 /// frac は分母 1_000_000_000 (= 9 桁) で整数化することで f64 経由の overflow を回避
-/// (= レビュー指摘 D4)。それ以上の精度は floor で切り捨て。
+/// する。それ以上の精度は floor で切り捨て。
 fn parse_number(chars: &[char], start: usize) -> Result<(i64, i64, usize), String> {
     let mut pos = start;
     // 1. 最初の 1 文字は必ず digit (= leading `_` 禁止)
@@ -2404,7 +2401,7 @@ fn parse_number(chars: &[char], start: usize) -> Result<(i64, i64, usize), Strin
 
 /// `parse_unit` は (ns_multiplier, end_pos) を返す。未知単位 / 拒否単位は Err。
 ///
-/// **case-insensitive** (= レビュー指摘 H2): `1H` / `1Min` / `1MS` 等は lowercase
+/// **case-insensitive**: `1H` / `1Min` / `1MS` 等は lowercase
 /// 化してから match する。`μ` (Greek mu) は ASCII 範囲外なのでそのまま保持。
 /// 例外: 月の慣習表記 `M` (= Java) は単独単位として **error 候補** に乗せたいが、
 /// case-insensitive 化すると `m`/`M` を区別できなくなる。そこで `m`/`M` は同等
@@ -2497,7 +2494,7 @@ fn parse_attach(args: &[String]) -> Command {
                 Some(v) => cfg.mode_str = Some(v),
                 None => return Command::Error("--mode requires a value".into()),
             },
-            // CLI-Q1 裁定 (2026-07-29): DR-0020 §4 の占有 / 奪取は CLI から出さない。
+            // kawaz 裁定 (2026-07-29): DR-0020 §4 の占有 / 奪取は CLI から出さない。
             // daemon 側の handshake 判定は残っているが、CLI 経路は parse 段で塞ぐ
             // (= 中途半端に通って「効いたように見える」状態を作らない、DR-0019)。
             "--exclusive" | "--detach-others" => {
@@ -3680,7 +3677,7 @@ fn parse_run(args: &[String]) -> Command {
 
 /// `screen` 親 subcommand の dispatcher (= DR-0006 §10.1)。
 ///
-/// 引数なし / `--help` / `-h` は親 help を出す (= cli-design-preferences の
+/// 引数なし / `--help` / `-h` は親 help を出す (= CLI 設計の方針
 /// 「引数なし実行時は --help を表示」「子・孫ネスト可」)。最初の positional を
 /// 子 subcommand 名として扱い、`dump` 以外は UnknownSubcommand 扱い。
 fn parse_screen(args: &[String]) -> Command {
@@ -3700,7 +3697,7 @@ fn parse_screen(args: &[String]) -> Command {
             Command::Error(format!("screen: unknown option: {other}"))
         }
         other => {
-            // task #22: dump/snapshot に対する edit distance 1 以下の suggest。
+            // dump/snapshot に対する edit distance 1 以下の suggest。
             let base = format!("screen: unknown subcommand `{other}` (supported: dump, snapshot)");
             match suggest_closest(other, ["dump", "snapshot"]) {
                 Some(s) => Command::Error(format!("{base} (did you mean `screen {s}`?)")),
@@ -3752,7 +3749,7 @@ fn parse_screen_dump(args: &[String]) -> Command {
                         Ok(true)
                     }
                     "json" => Err(Command::Error(
-                        "screen dump: --format=json は MVP scope 外 (= 別 task)。\
+                        "screen dump: --format=json は未対応 (MVP scope 外)。\
                          ansi / binary / cbor / text/plain を使ってください"
                             .into(),
                     )),
@@ -4001,7 +3998,7 @@ fn default_snapshot_include() -> Vec<SnapshotCliComponent> {
 
 /// `lock` 親 subcommand の dispatcher (= DR-0006 §7)。
 ///
-/// 引数なし / `--help` / `-h` は親 help を出す (= cli-design-preferences の
+/// 引数なし / `--help` / `-h` は親 help を出す (= CLI 設計の方針
 /// 「引数なし実行時は --help を表示」「子・孫ネスト可」)。最初の positional を
 /// 子 subcommand 名として扱い、`acquire` / `release` 以外は UnknownSubcommand 扱い。
 fn parse_lock(args: &[String]) -> Command {
@@ -4163,7 +4160,7 @@ fn parse_unlock(args: &[String]) -> Command {
 ///
 /// session 省略時は `$HYOUI_SESSION_ID` (= 中から実行) で自セッションに解決される
 /// (= `parse_session_targeted` 内の `has_self_session_env` で許容)。`--target` flag は
-/// 持たない (= [`DetachConfig`] の doc を参照、Fable review M1 2026-06-12)。
+/// 持たない (= [`DetachConfig`] の doc を参照)。
 #[allow(clippy::result_large_err)]
 fn parse_detach(args: &[String]) -> Command {
     let res = parse_session_targeted("detach", args, HelpTopic::Detach, |opt, _value| {
@@ -4952,7 +4949,7 @@ fn parse_web_daemon_target(verb: &str, args: &[String]) -> Command {
         ));
     }
     if name.is_none() && !all && !target_may_be_omitted {
-        // 必須引数を欠く verb は help (= reference の出力規約)。
+        // 必須引数を欠く verb は help を出す (= 引数なし実行は --help 相当の方針)。
         return Command::Help { topic };
     }
 
@@ -5100,7 +5097,7 @@ fn parse_web_daemon_remove(args: &[String]) -> Command {
     }
     match name {
         Some(name) => Command::Web(WebCommand::Daemon(WebDaemonCommand::Remove { name })),
-        // 必須引数を欠く verb は help (= reference の出力規約)。
+        // 必須引数を欠く verb は help を出す (= 引数なし実行は --help 相当の方針)。
         None => Command::Help {
             topic: HelpTopic::WebDaemonRemove,
         },
@@ -5349,7 +5346,7 @@ fn parse_completion(args: &[String]) -> Command {
 fn usage_top(unknown: Option<&str>) -> String {
     let mut out = String::new();
     if let Some(name) = unknown {
-        // task #22: edit distance 1 以下で類似 subcommand を suggest する。
+        // edit distance 1 以下で類似 subcommand を suggest する。
         // 候補は既存 + reserved を含めた `TOP_LEVEL_SUBCOMMANDS` の全項目。
         match suggest_closest(name, TOP_LEVEL_SUBCOMMANDS.iter().copied()) {
             Some(s) => out.push_str(&format!(
@@ -5449,9 +5446,12 @@ fn usage_run() -> String {
                 (HOME USER LOGNAME SHELL PATH + 在れば LANG TERM) から始める。\n                                  \
                 `-- cmd` を省略すると login shell、明示するとその command を\n                                  \
                 argv そのままで env だけ最小にする (rc を読ませない例:\n                                  \
-                `--login -- zsh -f`)。hyoui 自身の env (面の root) は不変\n    \
-            --no-scrub-env                親 Internal Context env の子への漏洩防止を\n                                  \
-                無効化 (= debug / 互換目的 escape hatch、DR-0024)。\n                                  \
+                `--login -- zsh -f`)。hyoui 自身が使う状態の root\n                                  \
+                (HYOUI_STATE_DIR 等) は呼び出し元の env のまま決まる\n    \
+            --no-scrub-env                env scrub を無効化する。env scrub は、親が\n                                  \
+                AI agent CLI 等の時にその CLI 固有の env\n                                  \
+                (CLAUDE_CODE_SESSION_ID 等) を子に渡さない処理\n                                  \
+                (無効化は debug / 互換目的の escape hatch、DR-0024)。\n                                  \
                 kill/keep glob の細かい制御は\n                                  \
                 ~/.config/hyoui/config.toml で設定する\n    \
             -h, --help                    Show this help and exit\n\
@@ -5464,7 +5464,7 @@ fn usage_run() -> String {
             読む)。stdin が端末なら子の stdin も PTY。--pty-stdin で常に PTY にできる\n\
         \n\
         ENVIRONMENT:\n    \
-            HYOUI_STATE_DIR        状態の root (= 面、DR-0041)。socket は <root>/sessions/<id>.sock\n                           \
+            HYOUI_STATE_DIR        状態の root (DR-0041)。socket は <root>/sessions/<id>.sock\n                           \
                 起動後の daemon のログ (標準エラー) は <root>/sessions/logs/<id>.log\n                           \
                 (--socket を明示した時は socket の隣の <名前>.log)\n                           \
                 (空なら session の終了時に消す。起動失敗は呼び出し元の stderr に出る)\n    \
@@ -5802,7 +5802,7 @@ fn usage_list() -> String {
         SCAN:\n    \
             <状態の root>/sessions/*.sock だけを見る (= 全 session が並ぶ)。状態の root は\n    \
             $HYOUI_STATE_DIR → $XDG_STATE_HOME/hyoui (絶対パスの時だけ) → $HOME/.local/state/hyoui。\n    \
-            root を変えた別の面の session は見えない。root 直下や他の dir に古い置き場の\n    \
+            状態の root が違う session は見えない。root 直下や他の dir に古い置き場の\n    \
             socket が残っていれば stderr に警告する (読まない)。\n\
         \n\
         EXIT CODE:\n    \
@@ -5952,7 +5952,7 @@ fn usage_screen_dump() -> String {
                 cbor       — CBOR encoded ScreenSnapshot (= 機械処理)\n                        \
                 text/plain — 装飾なし + cell 空白 / 行構造保持 (= TUI 自動処理用)\n                        \
                              (alias: text, plain)\n                        \
-                (json は MVP scope 外 / 別 task)\n    \
+                (json は未対応 / MVP scope 外)\n    \
             --layer LAYER       Layer (default: visible)\n                        \
                 visible    — 現在 viewport\n                        \
                 scrollback — 過去 rows のみ (= 古い → 新しい順、\n                                     \
@@ -6089,7 +6089,7 @@ fn usage_lock_acquire() -> String {
                 hyoui input 0f8b6c1e-3d2a-4c5b-9e7f-1a2b3c4d5e6f --lock-token=$TOKEN text:hello\n              \
                 kill -TERM $(cat /tmp/lockpid)     # 解放\n    \
             \n    \
-            将来 `hyoui tx <id> -- cmd...` (= 別 task) では子 process exit で\n    \
+            将来 `hyoui tx <id> -- cmd...` (= 未実装) では子 process exit で\n    \
             自動 unlock + token 注入が完結する (= こちらの方が UX が良い)。\n\
         \n\
         OUTPUT:\n    \
@@ -6431,14 +6431,14 @@ fn usage_completion() -> String {
 /// CLI 文字列上では `<prefix>:<value>` の形 (= 例 `text:hello` / `wait-idle:500ms`)。
 /// パースは [`parse_input_spec`] で行う。各 variant の `value` は parser 段で
 /// 軽い validation を済ませてから保持する (= prefix-specific の重い validation は
-/// handler 側 task で実施)。
+/// handler 側で実施)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum InputSpec {
     /// `text:<string>` — UTF-8 文字列を direct (= no bracket) で送る。
     ///
     /// 中身の改行 / escape 解釈は handler で行う (= DR-0006 §8.2: shell 任せ)。
-    /// 本タスクの parser は受け取った文字列をそのまま保持するだけ。
+    /// parser は受け取った文字列をそのまま保持するだけ。
     Text(String),
     /// `hex:<hex>` — even-length の hex string を bytes として送る。
     ///
@@ -6448,7 +6448,7 @@ pub enum InputSpec {
     /// `file:<path>` — ファイル内容を bytes として送る (= 大規模 input 用)。
     ///
     /// parser 段では path 文字列のみ保持。ファイル存在確認 / size 制御 / spool
-    /// 戦略は handler 側 task (= #16/#21) で実装する。
+    /// 戦略は handler 側で実装する。
     File(PathBuf),
     /// `paste:<string>` — UTF-8 文字列を bracketed paste で wrap して送る。
     ///
@@ -6457,11 +6457,11 @@ pub enum InputSpec {
     /// `key:<name>` — symbolic key 名 (= `C-c` / `M-x` / `Enter` / `Tab` 等)。
     ///
     /// parser 段では文字列をそのまま保持。alias 解決 / modifier 順序正規化 /
-    /// escape sequence への変換は handler 側 task (= #16) で実施する。
+    /// escape sequence への変換は handler 側で実施する。
     Key(String),
     /// `wait:<pattern>` — visible state regex match まで block する pre-condition。
     ///
-    /// regex の compile validation は handler 側 task (= #17) で実施。parser は
+    /// regex の compile validation は handler 側で実施。parser は
     /// 文字列をそのまま保持する。
     Wait(String),
     /// `wait-idle:<duration>` — 入力 idle 期間が指定時間経過するまで block。
@@ -6473,7 +6473,7 @@ pub enum InputSpec {
 
 /// `hyoui input <session> <spec>...` の parsed configuration。
 ///
-/// [`InputSpec`] の Vec を順序通り保持する。handler 側 task (= #16) では
+/// [`InputSpec`] の Vec を順序通り保持する。handler 側では
 /// `specs.iter()` を loop して dispatch する。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputCommand {
@@ -6493,7 +6493,7 @@ pub struct InputCommand {
     /// `None` のときは実行段で `HYOUI_LOCK_TOKEN` 環境変数を読む (= 既存挙動)。
     /// flag 優先 / env fallback で「auto 継承」と「明示上書き」を両立する。
     pub lock_token: Option<String>,
-    /// `file:` spec の 1 file あたり最大読み込み bytes (= task #21 セキュリティ視点)。
+    /// `file:` spec の 1 file あたり最大読み込み bytes (= 巨大 file による memory 枯渇の防止)。
     ///
     /// 解決優先順 (= CLI 共通の flag > env > default):
     /// - `--max-file-bytes=<N>` (= 本フィールドに直接入る)
@@ -6569,7 +6569,7 @@ pub fn parse_input_spec(s: &str) -> Result<InputSpec, String> {
             Ok(InputSpec::WaitIdle(Duration::from_millis(ms)))
         }
         // 不明な prefix。edit distance 1 以下の候補があれば suggest を添える
-        // (= task #22、UX 改善)。
+        // (= UX 改善)。
         other => {
             let base = format!(
                 "unknown spec prefix {other:?}, expected one of: \
@@ -6632,13 +6632,13 @@ fn hex_nibble(b: u8) -> Option<u8> {
 /// - 第 1 引数 = `session_id` (= `--socket` 指定時は省略可)
 /// - 残り = spec list (= 1 つ以上必須、空 spec list は error)
 ///
-/// **本タスクでは parser のみ**。各 spec の handler は別 task (= #16/#17) で配線。
+/// **ここでは parse のみ**。各 spec の処理は handler 側で行う。
 fn parse_input(args: &[String]) -> Command {
     let mut socket: Option<String> = None;
     let mut index: Option<i32> = None;
     let mut timeout_ms: u64 = 5_000;
     let mut lock_token: Option<String> = None;
-    // task #21: `file:` spec の 1 file あたり最大 bytes。
+    // `file:` spec の 1 file あたり最大 bytes。
     // 優先順: --max-file-bytes flag > HYOUI_MAX_FILE_BYTES env > default。
     // env は flag 未指定時のみ参照する (= flag 優先で env を上書きできる)。
     let mut max_file_bytes: Option<u64> = None;
@@ -6714,8 +6714,8 @@ fn parse_input(args: &[String]) -> Command {
                 }
                 None => return Command::Error("input: --lock-token requires a value".into()),
             },
-            // task #21: `file:` spec の 1 file あたり最大 bytes (= 16 MiB default)。
-            // 0 = 無制限、それ以外は u64。humanize 形式 ("16M" 等) は別 task。
+            // `file:` spec の 1 file あたり最大 bytes (= 16 MiB default)。
+            // 0 = 無制限、それ以外は u64。humanize 形式 ("16M" 等) は未対応。
             // 解決優先順は (1) flag > (2) HYOUI_MAX_FILE_BYTES env > (3) default。
             // env fallback は本 match 後に max_file_bytes が None なら適用する。
             "--max-file-bytes" => match value {
@@ -6752,8 +6752,8 @@ fn parse_input(args: &[String]) -> Command {
                 return Command::Error(format!("input: unknown option: {other}"));
             }
             other if other.starts_with('-') && other.len() > 1 => {
-                // 単独 `-` は将来 stdin 入力源として予約しうるが、本タスクの
-                // scope では明示 reject。`-h` は上で吸収済。
+                // 単独 `-` は将来 stdin 入力源として予約しうるが、現状は
+                // 明示 reject。`-h` は上で吸収済。
                 return Command::Error(format!("input: unknown option: {other}"));
             }
             _ => {
@@ -6774,13 +6774,13 @@ fn parse_input(args: &[String]) -> Command {
     // 1. `--socket` or `--index` 指定 → 全 positional を spec として parse
     // 2. それ以外: 第 1 positional に spec prefix (= `:` 区切り) が無く
     //    `validate_session_id` を通るなら **明示 session id** として受理
-    //    (= env の有無に関わらず明示が優先、Fable review C1 2026-06-12)。
+    //    (= env の有無に関わらず明示が優先)。
     // 3. 第 1 が spec 形なら: `$HYOUI_SESSION_ID` (= 中から実行) があるときだけ
     //    全 positional を spec として受理し session は self 解決 (DR-0020 §2)。
-    //    env なしなら従来通り validate エラー (= 旧挙動不変)。
+    //    env なしなら validate エラー。
     //
-    // 旧実装は env set で無条件に全 positional を spec 扱いにしたため、
-    // `hyoui input beta text:hi` の "beta" が spec parse に回って壊れていた。
+    // env が set されているだけで全 positional を spec 扱いにすると、
+    // `hyoui input beta text:hi` の "beta" が spec parse に回って壊れる。
     let (session_id, spec_strs): (Option<String>, &[String]) = if socket.is_some()
         || index.is_some()
     {
@@ -6839,7 +6839,7 @@ fn parse_input(args: &[String]) -> Command {
         }
     }
 
-    // task #21: max_file_bytes 解決。flag > env > default の優先順。
+    // max_file_bytes 解決。flag > env > default の優先順。
     // env パース失敗時は CLI Error にせず、warning を stderr に出して default に
     // fallback する (= 既存 env で起動している他 session を巻き込まないため、
     // env の typo を fatal にしない方針)。CLI flag のパース失敗は fatal。
@@ -6952,7 +6952,7 @@ fn usage_input() -> String {
 }
 
 // =============================================================================
-// Parsing helpers (mirror the bootstrap MoonBit implementation)
+// Parsing helpers
 // =============================================================================
 
 /// Parse a non-negative integer string. Returns `None` on invalid input.
@@ -7129,7 +7129,7 @@ pub fn validate_session_id(session_id: &str) -> Result<(), String> {
 
 /// 既知 候補のうち、`input` に最も近いものを Levenshtein 距離 1 以下で返す。
 ///
-/// UX 視点で「edit distance 1 のみ」に絞る (= task #22 方針):
+/// UX 視点で「edit distance 1 のみ」に絞る:
 /// 距離 2 以上を suggest すると誤候補が増えてユーザがかえって混乱する。
 /// 1 文字違い (typo / 大小ミス / 1 文字脱落 or 余分) のみを救う。
 ///
@@ -7322,7 +7322,7 @@ pub const WEB_SESSION_SUBCOMMANDS: &[&str] = &["list", "remove"];
 /// 正規化 (= lowercase + `-`/`_` 除去) 後の形 (= `windowsize` / `sequenceno`) で持つ。
 /// `SnapshotCliComponent` との対応は [`snapshot_component_from_normalized`] で 1:1。
 ///
-/// CLI-Q2 裁定 (2026-07-29): `style` / `scrollback` は daemon 側が未実装で指定すると
+/// kawaz 裁定 (2026-07-29): `style` / `scrollback` は daemon 側が未実装で指定すると
 /// 必ず失敗するため、本一覧から外す (= 選んでも error になる値を補完しない、
 /// `RECORD_INPUT_SECRECY_VALUES` と同じ方針)。parse (`parse_snapshot_include`) は
 /// forward-compat のため受理を続けるので、本定数は parse の正本ではない。
@@ -7594,7 +7594,7 @@ mod tests {
         }
     }
 
-    // -------- Ported from cli_wbtest.mbt (21 tests, all under `run`) --------
+    // -------- top-level help and `run` option parsing --------
 
     #[test]
     fn no_args_shows_help() {
@@ -8116,10 +8116,9 @@ mod tests {
         ));
     }
 
-    /// R5-FB6: `hyoui completion --help` の usage 出力が completion 専用 topic を
-    /// 含んでいること (= R4-H1 で list/kill の help 配線を直したのと同じパターン
-    /// を completion にも適用)。旧版は `usage_completion()` が骨組み 1 行だけで
-    /// SHELLS / EXAMPLES / RELATED が欠落していた。
+    /// `hyoui completion --help` が completion 専用 topic に振り分けられ、その usage が
+    /// SHELLS / EXAMPLES / RELATED を含むこと (= 骨組み 1 行だけの usage や、
+    /// top-level help への取り違えを防ぐ)。
     #[test]
     fn completion_help_routes_to_completion_topic() {
         // -h でも --help でも completion topic に飛ぶ
@@ -8151,7 +8150,7 @@ mod tests {
                 "usage_completion() must contain `{needle}`; got:\n{text}"
             );
         }
-        // top-level help と混同していないこと (= R4-H1 regression guard)
+        // top-level help と混同していないこと (= subcommand の --help が top-level help を出す退行の防止)
         assert!(
             !text.contains("SUBCOMMANDS:\n"),
             "usage_completion() must not contain top-level SUBCOMMANDS; got:\n{text}"
@@ -8161,8 +8160,8 @@ mod tests {
     #[test]
     fn reserved_subcommands_return_error() {
         // attach / list / kill / status / tail / wait は実装済 (= 別 test)。
-        // `tx` は DR-0006 §7 の wrapper、別 task で実装中。
-        // `lock` / `unlock` は task #20 で実装済 (= `parse_lock_*` がある)、本テストでは
+        // `tx` は DR-0006 §7 の wrapper で未実装。
+        // `lock` / `unlock` は実装済 (= `parse_lock_*` がある)、本テストでは
         // 「引数なしで Error にならない (= Help か Error)」を別 test で確認するため除外。
         let name = "tx";
         match parse_args(&args(&[name])) {
@@ -8522,17 +8521,17 @@ mod tests {
 
     #[test]
     fn parse_duration_ms_strict_grammar() {
-        // D2: leading / consecutive / trailing '_' は error
+        // leading / consecutive / trailing '_' は error
         assert!(parse_duration_ms("_5s").is_err());
         assert!(parse_duration_ms("5__0s").is_err());
         assert!(parse_duration_ms("5_s").is_err());
         // segments 間の `_` も grammar 違反 (= sign で区切るべき)
         assert!(parse_duration_ms("1h_2m").is_err());
-        // D3: trailing dot + 単位 (`1.s`) は error、`.5s` も error
+        // trailing dot + 単位 (`1.s`) は error、`.5s` も error
         assert!(parse_duration_ms("1.s").is_err());
         assert!(parse_duration_ms(".5s").is_err());
         assert!(parse_duration_ms("1.").is_err());
-        // D5: leading `+`/`-` は grammar で許されてない
+        // leading `+`/`-` は grammar で許されてない
         assert!(parse_duration_ms("+5m").is_err());
         // `-5m` も leading sign → error (= 別経路で「最終 < 0」も error だが、
         // 文法層で先に弾く)
@@ -8541,7 +8540,7 @@ mod tests {
 
     #[test]
     fn parse_duration_ms_case_insensitive() {
-        // H2: 単位は case-insensitive
+        // 単位は case-insensitive
         assert_eq!(parse_duration_ms("1S"), Ok(1_000));
         assert_eq!(parse_duration_ms("1H"), Ok(3_600_000));
         assert_eq!(parse_duration_ms("1MIN"), Ok(60_000));
@@ -8555,7 +8554,7 @@ mod tests {
 
     #[test]
     fn parse_duration_ms_negative_total_rejected() {
-        // 最終 total が負なら error (= D5 で leading sign は文法層で先に弾くが、
+        // 最終 total が負なら error (= leading sign は文法層で先に弾くが、
         // 中間段階で負になる入力は最終 negative-check で弾く)
         assert!(parse_duration_ms("1h-2h").is_err());
     }
@@ -8672,7 +8671,7 @@ mod tests {
 
     #[test]
     fn attach_exclusive_and_detach_others_are_rejected() {
-        // CLI-Q1 裁定 (2026-07-29): 占有 / 奪取は CLI から出さない。parse 段で
+        // kawaz 裁定 (2026-07-29): 占有 / 奪取は CLI から出さない。parse 段で
         // 代替手段を案内して弾く (= daemon まで到達させない)。
         for flag in ["--exclusive", "--detach-others"] {
             match parse_args(&args(&["attach", SID, flag])) {
@@ -8804,9 +8803,9 @@ mod tests {
         assert!(text.contains("SUBCOMMANDS"));
     }
 
-    // R4-H1: each subcommand's `--help` must route to the subcommand-specific
-    // HelpTopic (not Top). Regression: `hyoui kill --help` previously printed
-    // top-level help, which gave users no info about --signal, exit codes, etc.
+    // Each subcommand's `--help` must route to the subcommand-specific
+    // HelpTopic (not Top). If `hyoui kill --help` printed top-level help,
+    // users would get no info about --signal, exit codes, etc.
 
     #[test]
     fn list_help_routes_to_list_topic() {
@@ -8832,7 +8831,7 @@ mod tests {
         }
     }
 
-    /// R5-H3: 未知の flag は `Command::Error` を返す (= 既存 list の挙動踏襲)。
+    /// 未知の flag は `Command::Error` を返す (= 他の subcommand と同じ挙動)。
     #[test]
     fn list_rejects_unknown_flag() {
         match parse_args(&args(&["list", "--bogus"])) {
@@ -9107,13 +9106,13 @@ mod tests {
     }
 
     // NOTE: status/tail/wait の help routing は status_tail_wait_help_routes_to_topic
-    // (上記) で既にカバー済み。R4-H1 で新規追加した list/kill は上の専用 test を、
+    // (上記) で既にカバー済み。list/kill は上の専用 test を、
     // 全 subcommand の help text が subcommand-specific であることは下の
     // subcommand_help_text_is_subcommand_specific でまとめてチェックする。
 
     /// Each subcommand's usage text must contain the subcommand name and at least
     /// one subcommand-specific keyword, so `hyoui <sub> --help` does NOT look
-    /// like the top-level help (= the original R4-H1 bug).
+    /// like the top-level help.
     #[test]
     fn subcommand_help_text_is_subcommand_specific() {
         let cases: &[(HelpTopic, &str, &[&str])] = &[
@@ -9151,7 +9150,7 @@ mod tests {
                     "topic {topic:?} usage must contain `{needle}`; got:\n{text}"
                 );
             }
-            // Must NOT look like top-level help (= R4-H1 regression guard).
+            // Must NOT look like top-level help.
             assert!(
                 !text.contains("SUBCOMMANDS:\n"),
                 "topic {topic:?} usage must not contain top-level SUBCOMMANDS list; got:\n{text}"
@@ -9160,7 +9159,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // R5-AUD-C2: session_id whitelist regression tests (CLI parser side)
+    // session_id whitelist regression tests (CLI parser side、path traversal 防止)
     // ------------------------------------------------------------------
 
     #[test]
@@ -10239,7 +10238,7 @@ mod tests {
         assert!(text.contains("screen"));
     }
 
-    // -------- input subcommand + spec parser (DR-0006 §8、task #15) --------
+    // -------- input subcommand + spec parser (DR-0006 §8) --------
 
     // -------- parse_input_spec (= 各 prefix の成功 / 失敗ケース) --------
 
@@ -10386,7 +10385,7 @@ mod tests {
         assert!(err.contains("missing prefix"), "got: {err}");
     }
 
-    // -------- task #22: typo suggest (edit distance 1) --------
+    // -------- typo suggest (edit distance 1) --------
 
     #[test]
     fn parse_input_spec_typo_suggests_text() {
@@ -10718,7 +10717,7 @@ mod tests {
         }
     }
 
-    // --- task #21: --max-file-bytes / HYOUI_MAX_FILE_BYTES ---
+    // --- --max-file-bytes / HYOUI_MAX_FILE_BYTES ---
 
     /// flag 未指定 / env 未設定 → default 16 MiB が入る。
     /// env を確実に未設定にするため、test 内で remove_var しておく
@@ -10902,7 +10901,7 @@ mod tests {
 
     #[test]
     fn parse_config_no_args_shows_help() {
-        // 引数なしは help (= cli-design-preferences の「引数なし実行時は --help」)。
+        // 引数なしは help (= CLI 設計の方針「引数なし実行時は --help」)。
         match parse_args(&args(&["config"])) {
             Command::Help {
                 topic: HelpTopic::Config,
@@ -10994,11 +10993,11 @@ mod tests {
         );
     }
 
-    // -------- `lock` / `unlock` subcommand (= DR-0006 §7、task #20) --------
+    // -------- `lock` / `unlock` subcommand (= DR-0006 §7) --------
 
     #[test]
     fn parse_lock_no_args_shows_help() {
-        // `hyoui lock` 単体は親 help を出す (= cli-design-preferences の
+        // `hyoui lock` 単体は親 help を出す (= CLI 設計の方針
         // 「引数なし実行時は --help を表示」)。
         match parse_args(&args(&["lock"])) {
             Command::Help {
@@ -12537,7 +12536,7 @@ mod tests {
         }
         assert!(usage(&HelpTopic::WebDaemonRun).contains("foreground"));
         // add は unit 名を取り、config を生成するか既存を登録する。生成した config の
-        // `state_dir` で面を確かめる (DR-0038 決定 9)。
+        // `state_dir` で状態の root を確かめる (DR-0038 決定 9)。
         for needle in [
             "<name>",
             "--listen",

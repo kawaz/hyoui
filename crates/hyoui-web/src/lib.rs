@@ -584,8 +584,8 @@ fn resume_child_blocking(socket_path: &std::path::Path) -> Result<(), DaemonCall
 /// `POST /api/sessions/:id/resize` — PTY と ScreenState を同期 resize させる。
 ///
 /// body は `contract::ResizeRequest`。既存 `ControlMessage::Resize` (DR-0008 §2.3)
-/// を再利用する (= 新 protocol message は追加しない、`CLAUDE.md` self-check
-/// 「新 protocol message 追加なら必然性を DR に書けるか?」の観点)。
+/// を再利用する (= 新 protocol message は追加しない、DR-0014 の self-check
+/// 「新 protocol message を増やすなら、その必然性を DR に書けるか?」の観点)。
 ///
 /// 本 endpoint は WS 未接続時の fallback。短命 Rw connection が leader を取得できた
 /// 場合だけ resize を受理し、既存 leader と競合した場合は 409 を返す。通常の browser
@@ -1127,7 +1127,7 @@ mod tests {
     /// DR-0035 決定 3: version を名乗る経路は hello と `/version` の 2 つだけ。
     ///
     /// 応答ヘッダを足すと cross-origin で読むために CORS preflight が要り、
-    /// endpoint 構成が増えるたびに preflight の設計が付いてくる (裁定 Q1)。
+    /// endpoint 構成が増えるたびに preflight の設計が付いてくる。
     #[tokio::test]
     async fn no_response_header_announces_the_protocol() {
         let app = router(None).unwrap();

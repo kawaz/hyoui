@@ -24,7 +24,7 @@ pub struct Detach {
     pub target: DetachTarget,
 }
 
-/// `detach.ack` payload (= DR-0020 §4 / Fable review Minor3、`kill.ack` の流儀)。
+/// `detach.ack` payload (= DR-0020 §4、`kill.ack` の流儀)。
 ///
 /// daemon が `Detach{Others/All}` を受理した直後 (= drop 実行前、対象数確定後) に
 /// 要求元 client へ返す ack。client は「N clients detached」を表示できる。

@@ -1,4 +1,4 @@
-//! issue 2026-06-11 優先2: daemon SIGCONT → stopped child 連動起こしの検証。
+//! daemon SIGCONT → stopped child 連動起こしの検証。
 //!
 //! 防衛策 (session.rs handle_suspend_signals): 「daemon が SIGCONT で再開した時、
 //! child が STOPPED なら killpg(child, SIGCONT)」が実機で発火することを確認する。
@@ -93,7 +93,7 @@ const ECHO_LOOP: &[&str] = &[
     "i=0; while :; do echo TICK_$i; i=$((i+1)); sleep 0.2; done",
 ];
 
-/// M2 (同一 drain batch ケース): 「daemon を STOP → child を STOP → daemon に CONT」
+/// 同一 drain batch ケース: 「daemon を STOP → child を STOP → daemon に CONT」
 /// の順序で、CONT 時に SIGCHLD(child STOP) と SIGCONT(daemon) が同一 drain batch に
 /// 入る。`handle_suspend_signals` は `poll_with_transition` より先に走るため
 /// `is_stopped()` latch がまだ立っておらず、latch 参照だけでは起こしが不発する。

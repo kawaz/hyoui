@@ -1,6 +1,6 @@
 // hyoui web — session page.
-// Fetches /api/sessions/:id/screen (ANSI) every few seconds, writes bytes into
-// an xterm.js instance. Input form POSTs to /api/sessions/:id/input.
+// WS attach (`api/sessions/:id/attach`) の raw stream を xterm.js に描き、キー入力を
+// WS で返す。画面全体は接続時と手動の再描画で `api/sessions/:id/screen` から書き直す。
 (async () => {
   // 契約の読み取りは contract.js に寄せる (DR-0035 決定 2)。
   const {
@@ -15,13 +15,13 @@
   // すべて `AUTH.fetch` を通し、401 は overlay のログイン UI で受ける (決定 1)。
   const AUTH = window.hyouiAuth.createAuth(ENDPOINT);
 
-  const REFRESH_MS = 2000;
   const COLS = 80;
   const ROWS = 24;
 
   // session id は URL の末尾要素。root 直下前提を持たない (DR-0035 決定 6)。
   const sid = sessionIdFromLocation();
   document.getElementById('sid').textContent = sid;
+  for (const el of document.querySelectorAll('.notice-sid')) el.textContent = sid;
   document.title = `hyoui — ${sid}`;
 
   // Embed mode (= ccmsg webui Terminal タブ等の iframe 埋め込み用の軽量ビュー)。
@@ -140,10 +140,10 @@
   // 存在しなかった絵文字が幅 1 になる (= v0.9.25 より前の hyoui web の挙動)。
   let unicodeVersion = enumParam('unicode', '11', ['6', '11']);
   let ambWidth = enumParam('ambw', 'half', ['half', 'full']);
-  // #term は style.css で背景 #111 固定。padding 4px 分がターミナル本体の外側に
-  // 覗くので、bg を変えたらコンテナ側も合わせる。
+  // 端末 (grid の領域) の背景は --term-bg で style.css に渡す。#term の grid の外側は
+  // 余白の見た目にして、端末の領域と見分けられるようにする (DR-0039 決定 6)。
   const termEl = document.getElementById('term');
-  if (termEl) termEl.style.background = background;
+  if (termEl) termEl.style.setProperty('--term-bg', background);
 
   const linkFallback = document.getElementById('linkFallback');
   const linkFallbackUrl = document.getElementById('linkFallbackUrl');
@@ -299,19 +299,6 @@
   } else if (window.__hyouiDebug) {
     window.__hyouiDebug('warn', 'Unicode11Addon global not found');
   }
-  // Fit addon (コンテナサイズ → cols/rows を計算)。
-  let fitAddon = null;
-  if (window.FitAddon) {
-    try {
-      fitAddon = new window.FitAddon.FitAddon();
-      term.loadAddon(fitAddon);
-      if (window.__hyouiDebug) window.__hyouiDebug('info', 'fit addon loaded');
-    } catch (e) {
-      if (window.__hyouiDebug) window.__hyouiDebug('warn', 'fit addon load failed: ' + e.message);
-    }
-  } else if (window.__hyouiDebug) {
-    window.__hyouiDebug('warn', 'FitAddon global not found');
-  }
   // OSC 8 は xterm.js 組み込み provider、画面内の素の http/https URL は
   // WebLinksAddon が担当する。双方の activate だけを共通化する。
   if (window.WebLinksAddon) {
@@ -328,8 +315,7 @@
   //
   // xterm.js は open() 時に測った 1 セルの実寸で grid を確定し、以降は要素の実寸が
   // 変わるまで再測定しない。fit() / refresh() / 同値の fontFamily 再設定でも
-  // 再測定されないことを実測済み (docs/issue/2026-07-30-bug-web-terminal-font-load-
-  // fit-race.md)。webfont 未ロードのまま open すると fallback フォントのセル寸法
+  // 再測定されないことを実測済み。webfont 未ロードのまま open すると fallback フォントのセル寸法
   // (実測 7.81px) で cols/rows が固まり、HackGen の実寸 (6.84px) に切り替わるのは
   // 次に viewport が動いた時になる。?resize=1 ではその誤ったサイズが PTY へ送られ、
   // 初回表示直後に子 TUI が不自然に再レイアウトされる。
@@ -558,20 +544,13 @@
       return;
     }
     if (state.wasFocused) {
-      if (term.modes.mouseTrackingMode !== 'none') {
-        // Mouse tracking 中は compatibility mousedown/mouseup が子 PTY への mouse
-        // report になる。キーボードを閉じる tap で子を操作しない従来 invariant を
-        // 優先し、link activation を含む compatibility mouse sequence を止める。
-        event.preventDefault();
-        setTimeout(() => term.blur(), 0);
-      } else {
-        // xterm.js 5.3.0 Linkifier2 は compatibility mousemove で current link を同期確定し、
-        // mousedown でその link を記録し、同じ link/座標の mouseup で activate する。
-        // touchend の preventDefault はこの3連鎖を丸ごと消すため使わず、mouseup 後の
-        // click capture だけを抑止して terminal を blur する。xterm.js 更新時は touch
-        // link tap を実機で再検証すること。
-        terminalCloseOnlyClickPending = true;
-      }
+      // xterm.js 5.3.0 Linkifier2 は compatibility mousemove で current link を同期確定し、
+      // mousedown でその link を記録し、同じ link/座標の mouseup で activate する。
+      // touchend の preventDefault はこの3連鎖を丸ごと消すため使わず、mouseup 後の
+      // click capture だけを抑止して terminal を blur する。compatibility mouse event が
+      // 子 PTY への mouse report にならないことは下のマウス層が保証する。xterm.js 更新時は
+      // touch link tap を実機で再検証すること。
+      terminalCloseOnlyClickPending = true;
     } else {
       setTimeout(() => term.focus(), 0);
     }
@@ -593,10 +572,179 @@
     setTimeout(() => term.blur(), 0);
   }, true);
 
-  const statusEl = document.getElementById('status');
+  // ---- 縦スワイプはスクロール (DR-0039 決定 7) ----
+  //
+  // xterm.js 5.3.0 の touch 処理はマウス追跡が無い時に viewport 要素の scrollTop を
+  // 動かすだけで、alt screen では何もせず、マウス追跡中は何も扱わない。さらに DOM
+  // renderer は描画のたびに行の中の span を作り直すので、指を置いた span が DOM から
+  // 外れた時点で以降の touchmove / touchend は外れた node に送られ、#term にも xterm
+  // にも届かない (1 行動いて止まる)。行の中身を hit test から外す CSS
+  // (`.xterm-rows { pointer-events: none }`、style.css) で touch の target を作り直されない
+  // `.xterm-screen` に固定した上で、縦スワイプをここで扱う。
+  //
+  // - 縦: 指の移動量 1 セル高 (縮小時は見た目のセル高) = 1 行。端数は次の move に持ち越す。
+  //   normal buffer は scrollback を動かし、alt screen は矢印キー列を送る (DECCKM に従う)
+  // - 横: ブラウザに任せる (`touch-action: pan-x`)。縦はブラウザに pan させないので、
+  //   ページの scroll / bounce は起きない
+  // - スワイプと長押しは互換 mouse event を出させない (TUI に渡すのは tap だけ)
+  // - 慣性は持たない。alt screen で指を離した後も矢印キーを送り続けることになり、
+  //   利用者の意図しない入力になるため
+  const SWIPE_SLOP_PX = TOUCH_TAP_MOVE_PX;
+  const LONG_PRESS_MS = 500;
+  let swipe = null;
+  const terminalScreenEl = () => term.element && term.element.querySelector('.xterm-screen');
+  const visualCellHeight = () => {
+    const screen = terminalScreenEl();
+    const h = screen ? screen.getBoundingClientRect().height : 0;
+    return h > 0 ? h / term.rows : 0;
+  };
+  // 行数 n (正 = 下 / 新しい側) だけスクロールする。wheel の変換と共有する。
+  const scrollByLines = (n) => {
+    if (!n) return;
+    if (term.buffer.active.type === 'normal') {
+      term.scrollLines(n);
+      return;
+    }
+    const seq = '\x1b' + (term.modes.applicationCursorKeysMode ? 'O' : '[') + (n > 0 ? 'B' : 'A');
+    sendBytesToWs(seq.repeat(Math.abs(n)));
+  };
+  termEl.addEventListener('touchstart', (event) => {
+    swipe = null;
+    if (textSelectionOpen || event.touches.length !== 1) return;
+    const t = event.touches[0];
+    swipe = { identifier: t.identifier, startX: t.clientX, startY: t.clientY, lastY: t.clientY, carry: 0, axis: null, startTime: event.timeStamp };
+  }, { capture: true, passive: true });
+  termEl.addEventListener('touchmove', (event) => {
+    if (!swipe) return;
+    if (event.touches.length !== 1) {
+      swipe = null;
+      return;
+    }
+    const t = findTouch(event.touches, swipe.identifier);
+    if (!t) return;
+    // xterm 5.3 の touchmove (scrollTop を直接動かし、端では page へ bubble) を通さない。
+    // 伝播を止めると上の tap 判定にも移動量が届かないので、ここで渡す。
+    updateTerminalTouchDistance(t);
+    event.stopPropagation();
+    if (!swipe.axis) {
+      if (Math.hypot(t.clientX - swipe.startX, t.clientY - swipe.startY) < SWIPE_SLOP_PX) return;
+      swipe.axis = Math.abs(t.clientY - swipe.startY) >= Math.abs(t.clientX - swipe.startX) ? 'y' : 'x';
+    }
+    if (swipe.axis !== 'y') return;
+    if (event.cancelable) event.preventDefault();
+    const h = visualCellHeight();
+    if (!h) return;
+    swipe.carry += swipe.lastY - t.clientY;
+    swipe.lastY = t.clientY;
+    const n = Math.trunc(swipe.carry / h);
+    if (!n) return;
+    swipe.carry -= n * h;
+    scrollByLines(n);
+  }, { capture: true, passive: false });
+  termEl.addEventListener('touchend', (event) => {
+    const s = swipe;
+    swipe = null;
+    if (!s || !event.cancelable) return;
+    if (s.axis || event.timeStamp - s.startTime > LONG_PRESS_MS) event.preventDefault();
+  }, { capture: true, passive: false });
+
+  // ---- マウス層: TUI へのマウス転送は常に止める (DR-0039 決定 7) ----
+  //
+  // アプリのマウス追跡要求 (DECSET 1000 系) には触れず、xterm が mouse report を作る
+  // 経路に event を渡さない。マウスに残すのはスクロールと文字選択で、1 つの capture
+  // 層が次を担う:
+  //
+  // - 追跡中の左 press は修飾キー付きで渡し直し、xterm 自身の強制選択にする
+  //   (Mac = Option + `macOptionClickForcesSelection`、他 = Shift)。xterm 5.3 は追跡中、
+  //   `.xterm` 要素の mouseup (1000 以上) と mousemove (1003) を report にするので、
+  //   押している間の move と mouseup は選択が待つ document へ直接渡し、`.xterm` を通さない。
+  //   mouseup は altKey を外す (`altClickMovesCursor` の矢印キー列を出さないため)
+  // - ボタンなしの move はリンク hover のためだけに、bubble させずに `.xterm-screen`
+  //   (リンク検出の結線先) へ渡す。mouseup も同じく `.xterm-screen` に渡してリンクを開く
+  // - 左以外のボタンは捨てる (report の元にしかならない)
+  // - 縮小表示中 (displayScale < 1) は座標を直す。xterm は「clientX - 画面要素の見た目の
+  //   左端」を縮小前のセル幅で割るので、見た目の左上を原点に 1/scale 倍して渡す
+  // - 追跡中の wheel は normal buffer で scrollback、alt screen で矢印キー列にする
+  //   (追跡が無い時は xterm 自身が同じことをする)
+  //
+  // Design rationale: 渡し直しは合成 MouseEvent で、既定動作 (focus 移動・native 選択) は
+  // 起きない。xterm は mousedown で自分から textarea に focus するので端末操作には足りる。
+  // xterm の内部状態の書き換えや DECSET の送出をせず、公開 option と DOM event だけで
+  // 済む形にしている (アプリから見た状態を変えない、DR-0014)。
+  let displayScale = 1;
+  const isMacPlatform = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
+  if (isMacPlatform) term.options.macOptionClickForcesSelection = true;
+  let mouseDragging = false;
+  const correctedCoords = (ev) => {
+    if (displayScale === 1) return { clientX: ev.clientX, clientY: ev.clientY };
+    const r = terminalScreenEl().getBoundingClientRect();
+    return {
+      clientX: r.left + (ev.clientX - r.left) / displayScale,
+      clientY: r.top + (ev.clientY - r.top) / displayScale,
+    };
+  };
+  const redispatchedMouseEvents = new WeakSet();
+  const redispatchMouse = (ev, target, overrides) => {
+    const init = {
+      bubbles: true, cancelable: true, composed: true, view: window,
+      screenX: ev.screenX, screenY: ev.screenY, button: ev.button, buttons: ev.buttons, detail: ev.detail,
+      altKey: ev.altKey, ctrlKey: ev.ctrlKey, metaKey: ev.metaKey, shiftKey: ev.shiftKey,
+      ...correctedCoords(ev),
+      ...overrides,
+    };
+    const synthetic = new MouseEvent(ev.type, init);
+    redispatchedMouseEvents.add(synthetic);
+    target.dispatchEvent(synthetic);
+  };
+  for (const type of ['mousedown', 'mousemove', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu']) {
+    window.addEventListener(type, (ev) => {
+      if (redispatchedMouseEvents.has(ev)) return;
+      const inside = !!term.element && term.element.contains(ev.target);
+      if (!inside && !(mouseDragging && (type === 'mousemove' || type === 'mouseup'))) return;
+      const tracking = term.modes.mouseTrackingMode !== 'none';
+      if (!tracking && displayScale === 1) return;
+      if (type === 'mousedown') mouseDragging = ev.button === 0;
+      if (type === 'mouseup') mouseDragging = false;
+      ev.stopImmediatePropagation();
+      ev.preventDefault();
+      const target = inside ? ev.target : document;
+      if (!tracking) {
+        redispatchMouse(ev, target, {});
+        return;
+      }
+      if (ev.button !== 0 && type !== 'mousemove') return;
+      const screen = terminalScreenEl();
+      if (type === 'mousedown') {
+        redispatchMouse(ev, target, isMacPlatform ? { altKey: true } : { shiftKey: true });
+      } else if (type === 'mouseup') {
+        if (inside && screen) redispatchMouse(ev, screen, { altKey: false, bubbles: false });
+        redispatchMouse(ev, document, { altKey: false });
+      } else if (type === 'mousemove') {
+        if (mouseDragging) redispatchMouse(ev, document, {});
+        else if (inside && screen) redispatchMouse(ev, screen, { bubbles: false });
+      } else if (screen) {
+        redispatchMouse(ev, screen, { bubbles: false });
+      }
+    }, true);
+  }
+  let wheelCarry = 0;
+  window.addEventListener('wheel', (ev) => {
+    if (!term.element || !term.element.contains(ev.target)) return;
+    if (term.modes.mouseTrackingMode === 'none') return;
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    const cellH = visualCellHeight();
+    if (!cellH) return;
+    const lines = ev.deltaMode === 1 ? ev.deltaY : ev.deltaMode === 2 ? ev.deltaY * term.rows : ev.deltaY / cellH;
+    wheelCarry += lines;
+    const n = Math.trunc(wheelCarry);
+    wheelCarry -= n;
+    scrollByLines(n);
+  }, { capture: true, passive: false });
+
   const sizeEl = document.getElementById('size');
-  const autoEl = document.getElementById('auto');
-  const autoResizeEl = document.getElementById('autoResize');
+  const wsStatusEl = document.getElementById('wsStatus');
+  const sizeNotice = document.getElementById('sizeNotice');
   const refreshBtn = document.getElementById('refresh');
   const inputText = document.getElementById('inputText');
   const sendBtn = document.getElementById('sendBtn');
@@ -737,7 +885,7 @@
       apply: async (raw) => {
         const value = normalizeColor(raw);
         term.options.theme = { ...term.options.theme, background: value, foreground };
-        termEl.style.background = value;
+        termEl.style.setProperty('--term-bg', value);
         background = value;
         return value;
       },
@@ -912,59 +1060,169 @@
   // (= false-positive で banner が一瞬映る過渡を潰す。CSS 側の override も別途施した)。
   stoppedBanner.hidden = true;
 
-  let timer = null;
   let lastPayload = '';
 
-  // ---- resize logic ----
+  // ---- grid と表示 (DR-0039 決定 6 / DR-0044) ----
   //
-  // fit addon は viewport に収まる目標 grid の計算だけに使う。xterm.js の grid を
-  // 先に縮めると normal buffer が reflow して、PTY が旧サイズのままなのに表示だけ
-  // 折り返される。daemon が resize を受理した応答を受けてから term.resize する。
-  // resize off / request 失敗中は旧 grid を維持し、CSS の横スクロールで表示する。
-  const LS_AUTO_RESIZE = 'hyoui.session.autoResize';
-  try {
-    autoResizeEl.checked = localStorage.getItem(LS_AUTO_RESIZE) === '1';
-  } catch (_e) { /* private mode 等で失敗しても既定 off */ }
-  if (new URLSearchParams(location.search).get('resize') === '1') {
-    autoResizeEl.checked = true;
-  }
+  // grid (xterm の cols × rows) は PTY の寸法に一致させる。正本は gateway の
+  // `resize.info` (cap `resize-notify-v1`) で、`term.resize` は `resize.info` を受けた時だけ
+  // 呼ぶ。cap の無い旧 daemon では、leader は自分の `resize` が通った応答で grid を変え、
+  // 非 leader は寸法を知る手段が無いので、その旨を画面に出す。
+  //
+  // 表示の規則は leader / 非 leader で同じ: 今の grid (既定 fontSize での実寸) を `#term` の
+  // 内容 box に収める。収まれば等倍で中央、収まらなければ縦横比を保って `transform:
+  // scale()` で縮めて中央。描画は既定サイズのものをそのまま縮めるので、どの縮小率でも
+  // glyph の並びは等倍と同じになる (fontSize を縮める方式は大きさごとに字送りのずれが
+  // 変わり、7px 以下で 1〜2 桁寄るので採らない、docs/findings/2026-11-12-web-xterm-
+  // visibility-fit-touch.md)。縮小中のマウス座標は上のマウス層が直す。
+  //
+  // leader は常に枠に合わせて PTY を resize する。xterm.js の grid を先に変えると normal
+  // buffer が reflow して PTY が旧寸法のまま表示だけ折り返されるので、grid は応答
+  // (`resize.info`) を受けてから変える。非 leader は resize を送らない。
 
-  // vt100 grid は 0 行/列で panic し得る。FitAddon 自身は cols>=2 だが rows>=1
-  // なので、極小 iframe でも daemon へ送る寸法を両軸 2 以上に固定する。
+  // vt100 grid は 0 行/列で panic し得るので、daemon へ送る寸法は両軸 2 以上にする。
   const MIN_RESIZE_COLS = 2;
   const MIN_RESIZE_ROWS = 2;
   let resizePending = null;
   let resizeRunning = false;
-
-  autoResizeEl.addEventListener('change', () => {
-    try { localStorage.setItem(LS_AUTO_RESIZE, autoResizeEl.checked ? '1' : '0'); } catch (_e) {}
-    if (autoResizeEl.checked) scheduleFit(true);
-    else resizePending = null;
-  });
+  // attach.info の leader (未受信の間は null)。
+  let isLeader = null;
+  // hello.caps に resize-notify-v1 があるか (未受信の間は null)。
+  let resizeNotify = null;
 
   // 世代不一致のまま制御操作を送ると誤動作しうるので、帯が出た時点で制御 frame の
   // 送信を止める (DR-0035 決定 5)。binary frame (キー入力) は通す — PTY bytes の
   // 1:1 転写で契約の世代に依存しない。既存 WS は切らない (= 入力中の内容を捨てない)。
   const STALE_PAGE_REASON = 'この画面は gateway と契約世代が違います。再読み込みしてください。';
 
-  async function postResize(cols, rows) {
-    if (protocolMismatched()) throw new Error(STALE_PAGE_REASON);
-    const r = await AUTH.fetch(`api/sessions/${encodeURIComponent(sid)}/resize`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ cols, rows }),
-    });
-    if (!r.ok) throw await httpError(r);
+  // `#term` の内容 box (padding の内側)。0 なら描画されていない (0 サイズの枠、
+  // display:none の iframe の中で読み込まれた等)。
+  function contentBox() {
+    const cs = getComputedStyle(termEl);
+    return {
+      width: termEl.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight),
+      height: termEl.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom),
+    };
   }
 
-  async function requestResize(cols, rows) {
-    if (wsIsOpen()) return sendResizeOverWs(cols, rows);
-    // 初回 WS handshake 中に POST を並走させると、WS が先に leader を取った直後に
-    // fallback が 409 になる race を作る。接続確立時の scheduleFit に任せる。
-    if (ws && ws.readyState === WebSocket.CONNECTING) {
-      throw new Error('WS is still connecting');
+  // 隠れている間 (document が hidden / 枠が 0) は寸法を出さない。0 サイズの枠から
+  // 寸法を出すと最小値 (2x2) を PTY に送り、子が 2 桁で描き直し、normal buffer の
+  // 2 桁への reflow で scrollback から溢れた履歴が捨てられる
+  // (docs/findings/2026-11-12-web-xterm-visibility-fit-touch.md の T1)。
+  function terminalVisible() {
+    if (document.visibilityState === 'hidden') return false;
+    const box = contentBox();
+    return box.width > 0 && box.height > 0;
+  }
+
+  // xterm の viewport のスクロールバーは `.xterm` の右端に重なるので、grid の右にその
+  // 幅を取る (= スクロールバーが最終桁を覆わない)。xterm.js 5.3 の内部 (Viewport の
+  // scrollBarWidth) で、無ければ 0 とみなす。
+  function scrollbarWidth() {
+    if (!term.options.scrollback) return 0;
+    const viewport = term._core && term._core.viewport;
+    return viewport && Number.isFinite(viewport.scrollBarWidth) ? viewport.scrollBarWidth : 0;
+  }
+
+  // 内容 box に等倍で収まる grid。セル寸法は xterm.js 5.3 の RenderService の値 (FitAddon と
+  // 同じ出どころの内部 API)。DOM renderer はこれを round(cols × 文字幅) / cols で出すので、
+  // 今の cols によって少し変わる。grid を変えた後に 1 回だけ測り直して詰める (settleBudget)。
+  function proposeGrid() {
+    const dims = term._core && term._core._renderService && term._core._renderService.dimensions;
+    const cell = dims && dims.css && dims.css.cell;
+    if (!cell || !(cell.width > 0) || !(cell.height > 0)) return null;
+    const box = contentBox();
+    return {
+      cols: Math.max(MIN_RESIZE_COLS, Math.floor((box.width - scrollbarWidth()) / cell.width)),
+      rows: Math.max(MIN_RESIZE_ROWS, Math.floor(box.height / cell.height)),
+    };
+  }
+
+  function updateSizeLabel() {
+    if (!sizeEl) return;
+    const scale = displayScale < 1 ? ` · ${Math.round(displayScale * 100)}%` : '';
+    sizeEl.textContent = `${term.cols}x${term.rows}${scale}`;
+  }
+
+  // grid の実寸を内容 box に収める (縮小のみ。余れば等倍で中央)。
+  function layoutTerminal() {
+    const el = term.element;
+    if (!el) return;
+    el.style.paddingRight = `${scrollbarWidth()}px`;
+    const box = contentBox();
+    if (!(box.width > 0 && box.height > 0)) return;
+    // offsetWidth / offsetHeight は transform の影響を受けない縮小前の実寸。
+    const width = el.offsetWidth;
+    const height = el.offsetHeight;
+    if (!width || !height) return;
+    displayScale = Math.min(1, box.width / width, box.height / height);
+    el.style.transform = displayScale < 1 ? `scale(${displayScale})` : '';
+    updateSizeLabel();
+  }
+
+  // ---- スクロール位置の保持 ----
+  //
+  // 「最下端からの距離」を利用者の scroll と出力による移動だけで記録し、grid を変えた後・
+  // 枠の寸法が変わった後・表示に戻った後に、描画が落ち着いてから (2 フレーム後) その
+  // 距離へ戻す。xterm.js 5.3 は利用者と無関係な理由でも viewport を動かすため:
+  // - rows が増える resize の中で ydisp を動かし、その中で onScroll も発火する
+  //   (WebKit は毎回、Chromium は時々、増えた行数ぶん上を表示したまま止まる)
+  // - 枠の寸法が変わると、ブラウザが viewport 要素の scrollTop を clamp して scroll event
+  //   を出し、xterm はそれを読んで ydisp を動かす (0 サイズの枠では先頭まで飛ぶ)。この
+  //   scroll event は ResizeObserver より先に来るので、寸法の変化は scroll event の側で見る
+  // xterm.js 5.3 の onScroll は利用者の scroll (viewport 要素の scroll event 経由) では
+  // 発火しない (suppressScrollEvent) ので、viewport 要素の scroll event も見る。
+  const scrollKeep = { distance: 0, settling: 0, viewportEl: null, viewportHeight: 0 };
+  function restoreScroll() {
+    scrollKeep.settling++;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      scrollKeep.settling--;
+      if (scrollKeep.settling || !terminalVisible()) return;
+      const buf = term.buffer.active;
+      const line = Math.max(0, buf.baseY - scrollKeep.distance);
+      if (buf.viewportY !== line) term.scrollToLine(line);
+    }));
+  }
+  function noteScroll() {
+    const viewportEl = scrollKeep.viewportEl;
+    if (viewportEl && viewportEl.clientHeight !== scrollKeep.viewportHeight) {
+      scrollKeep.viewportHeight = viewportEl.clientHeight;
+      restoreScroll();
+      return;
     }
-    return postResize(cols, rows);
+    if (scrollKeep.settling || !terminalVisible()) return;
+    const buf = term.buffer.active;
+    scrollKeep.distance = buf.baseY - buf.viewportY;
+  }
+  scrollKeep.viewportEl = term.element && term.element.querySelector('.xterm-viewport');
+  if (scrollKeep.viewportEl) {
+    scrollKeep.viewportHeight = scrollKeep.viewportEl.clientHeight;
+    scrollKeep.viewportEl.addEventListener('scroll', noteScroll, { passive: true });
+  }
+  term.onScroll(noteScroll);
+
+  // grid を変える経路はここ 1 本 (resize.info / 旧 daemon の resize.result / leader 昇格)。
+  let settleBudget = 0;
+  function applyGrid(cols, rows) {
+    if (cols !== term.cols || rows !== term.rows) {
+      scrollKeep.settling++;
+      try {
+        term.resize(cols, rows);
+      } finally {
+        scrollKeep.settling--;
+      }
+      restoreScroll();
+    }
+    layoutTerminal();
+    if (isLeader && settleBudget > 0) {
+      settleBudget--;
+      setTimeout(() => proposeAndQueueResize(false, true), 0);
+    }
+  }
+
+  function requestResize(cols, rows) {
+    if (!wsIsOpen()) return Promise.reject(new Error('WS is not connected'));
+    return sendResizeOverWs(cols, rows);
   }
 
   async function drainResizeQueue() {
@@ -976,11 +1234,10 @@
         resizePending = null;
         try {
           await requestResize(target.cols, target.rows);
-          // 応答待ちの間に新しい viewport 寸法が来た場合、古い成功応答では
-          // browser grid を動かさず、次の最新寸法だけを適用する。
-          if (resizePending || !autoResizeEl.checked) continue;
-          term.resize(target.cols, target.rows);
-          if (sizeEl) sizeEl.textContent = `${target.cols}x${target.rows}`;
+          // 応答待ちの間に新しい寸法が来た場合、古い成功応答では grid を動かさない。
+          if (resizePending) continue;
+          // cap がある時の grid は resize.info (応答より先に届いている) が変える。
+          if (!resizeNotify) applyGrid(target.cols, target.rows);
         } catch (e) {
           if (window.__hyouiDebug) window.__hyouiDebug('warn', 'resize failed: ' + e.message);
         }
@@ -991,29 +1248,21 @@
     }
   }
 
-  function proposeAndQueueResize(force) {
-    if (!fitAddon || !autoResizeEl.checked) {
-      if (sizeEl) sizeEl.textContent = `${term.cols}x${term.rows}`;
-      return;
-    }
-    let proposed;
-    try {
-      proposed = fitAddon.proposeDimensions();
-    } catch (e) {
-      if (window.__hyouiDebug) window.__hyouiDebug('warn', 'fit proposal failed: ' + e.message);
-      return;
-    }
-    if (!proposed || !Number.isFinite(proposed.cols) || !Number.isFinite(proposed.rows)) return;
-    const cols = Math.max(MIN_RESIZE_COLS, Math.floor(proposed.cols));
-    const rows = Math.max(MIN_RESIZE_ROWS, Math.floor(proposed.rows));
-    if (!force && cols === term.cols && rows === term.rows) return;
-    resizePending = { cols, rows };
+  // leader だけが、枠に等倍で収まる grid を PTY へ求める。settle は grid を変えた後の
+  // 測り直しで、そこからさらに測り直しを重ねない。
+  function proposeAndQueueResize(force, settle = false) {
+    if (isLeader !== true || !wsIsOpen() || !terminalVisible()) return;
+    const proposed = proposeGrid();
+    if (!proposed) return;
+    if (!force && proposed.cols === term.cols && proposed.rows === term.rows) return;
+    if (!settle) settleBudget = 1;
+    resizePending = proposed;
     drainResizeQueue();
   }
 
   let fitTimer = null;
   function scheduleFit(force = false) {
-    if (!fitAddon) return;
+    layoutTerminal();
     if (fitTimer) clearTimeout(fitTimer);
     fitTimer = setTimeout(() => {
       fitTimer = null;
@@ -1021,18 +1270,51 @@
     }, force ? 0 : 150);
   }
 
-  // 初回も PTY resize 成功前には browser grid を変えない。
-  setTimeout(() => {
-    if (sizeEl) sizeEl.textContent = `${term.cols}x${term.rows}`;
-    if (autoResizeEl.checked) scheduleFit(true);
-  }, 0);
+  // ---- 表示に戻った時 ----
+  //
+  // タブの切り替え (visibilitychange)、bfcache からの復帰 (pageshow)、枠の 0 → 非 0
+  // (display:none の iframe を戻した、0 サイズの枠を戻した) で、寸法の合わせ直し →
+  // 全行の再描画 → スクロール位置の復元を 1 回行い、WS が切れていれば待たずに繋ぎ直す。
+  // xterm.js 5.3 は隠れている間の描画を IntersectionObserver で保留し、見えた時に全行を
+  // 描き直すので、headless の計測では再描画が要るケースは出ていない。`term.refresh` は
+  // 実機の背面タブ等でだけ起きうる描画の停止への保険で、全行を描き直すだけで状態を
+  // 変えない。iOS は背面の間に WS を切るので、繋ぎ直しを backoff (最大 30 秒) に任せると
+  // その間は古い画面のままになる。繋ぎ直せば onopen の fetchScreen で全体が書き直る。
+  function handleShown() {
+    if (!terminalVisible()) return;
+    scheduleFit();
+    try { term.refresh(0, term.rows - 1); } catch (_e) { /* 描き直せなくても状態は変わらない */ }
+    restoreScroll();
+    reconnectWsNow();
+  }
 
-  window.addEventListener('resize', scheduleFit);
+  window.addEventListener('resize', () => scheduleFit());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') handleShown();
+  });
   if (typeof ResizeObserver !== 'undefined') {
     try {
-      new ResizeObserver(scheduleFit).observe(document.getElementById('term'));
+      let wasVisible = terminalVisible();
+      new ResizeObserver(() => {
+        const visible = terminalVisible();
+        if (visible && !wasVisible) handleShown();
+        else scheduleFit();
+        wasVisible = visible;
+      }).observe(termEl);
+      // フォントや表示設定の変更で grid の実寸が変わった時 (#term の寸法は変わらない)。
+      if (term.element) new ResizeObserver(() => layoutTerminal()).observe(term.element);
     } catch (_e) { /* best-effort */ }
   }
+  setTimeout(() => layoutTerminal(), 0);
+
+  // playwright / devtools 用の debug hook (表示の状態を読むだけ)。
+  window.__hyouiLayout = {
+    get scale() { return displayScale; },
+    get leader() { return isLeader; },
+    get resizeNotify() { return resizeNotify; },
+    proposeGrid,
+    contentBox,
+  };
 
   // 自分の session 1 件の状態を取り、child_stopped で banner を出す。
   // 一覧 API は host 上の全 daemon に問い合わせるので使わない (= この session の daemon だけに聞く)。
@@ -1076,8 +1358,8 @@
     try {
       const r = await AUTH.fetch(`api/sessions/${encodeURIComponent(sid)}/resume`, { method: 'POST' });
       if (!r.ok) throw await httpError(r);
-      // 復帰後 daemon が redraw を送るので、screen と status の両方を fetch し直す。
-      setTimeout(() => { fetchScreen(); refreshSessionStatus(); }, 300);
+      // 復帰後の画面は daemon の redraw が WS で届くので、status だけを引き直す。
+      setTimeout(refreshSessionStatus, 300);
     } catch (e) {
       alert('resume failed: ' + e.message);
     } finally {
@@ -1093,15 +1375,14 @@
   // (`--scrollback-rows`, default 1000) を payload の正本上限とし、gateway 側で
   // ANSI bytes を不正確に行分割する別上限は設けない。
   //
-  // WS attach 中は incremental append が主経路なので、不要な reset による選択破棄と
-  // 全履歴再送を避けるため、timer / send 後の fetch は wsIsOpen() で抑止する。
-  // WS onopen 直後だけは、bridge が接続時点以降の追記しか出さないため全状態を復元する。
+  // WS attach 中は incremental append が主経路なので、呼ぶのは接続直後
+  // (bridge が接続時点以降の追記しか出さないため全状態を復元する) と、再描画ボタン・
+  // 文字幅設定の変更 (buffer を組み直す) だけにする。
   async function fetchScreen() {
-    statusEl.textContent = 'fetching…';
     try {
       const r = await AUTH.fetch(`api/sessions/${encodeURIComponent(sid)}/screen?layer=both`, { cache: 'no-store' });
       if (r.status === 404) {
-        statusEl.textContent = 'session not found (404)';
+        if (window.__hyouiDebug) window.__hyouiDebug('warn', 'screen: session not found (404)');
         return;
       }
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1117,9 +1398,8 @@
         });
         lastPayload = text;
       }
-      statusEl.textContent = `updated ${new Date().toLocaleTimeString()} (${text.length} B)`;
     } catch (e) {
-      statusEl.textContent = 'error: ' + e.message;
+      if (window.__hyouiDebug) window.__hyouiDebug('warn', 'screen fetch failed: ' + e.message);
     }
   }
 
@@ -1135,9 +1415,6 @@
       if (!r.ok) throw await httpError(r);
       const sent = await r.json();
       sendStatus.textContent = `sent (${sent.sent_bytes} B / ${sent.specs} specs)`;
-      // Refresh screen soon after sending — WS 中は bridge が echo を stream で
-      // 返すので fetchScreen を呼ばない (reset で scrollback / 選択が消えるため)。
-      if (!wsIsOpen()) setTimeout(fetchScreen, 300);
     } catch (e) {
       sendStatus.textContent = 'send error: ' + e.message;
     }
@@ -1216,7 +1493,7 @@
   // - WS attach との協調: パネル展開中は textarea にフォーカス、閉じたら xterm
   //   ヘルパー textarea にフォーカスを戻して直打ちを継続
 
-  // 位置保存: sessionStorage にエッジ相対で保存 (kawaz r40m97 / r40m98)。
+  // 位置保存: sessionStorage にエッジ相対で保存。
   //
   // - 保存キーは sessionStorage の 1 本に統合。**リロードで default (右下) に戻る**
   //   のは「見失った時のリカバリ手段」として意図的 (localStorage で永続化しない)。
@@ -1225,7 +1502,7 @@
   //   基準辺は「要素の中心が viewport 中心のどちら側か」で決める (中央同点は
   //   右 / 下を優先、default 位置と整合)。回転 / resize でも「基準辺からの距離」
   //   で再配置されるため、画面中央や画面外に浮いた状態が構造的に発生しない。
-  // - 旧 localStorage キー (Phase B / Phase C の {x,y}) は残っていたら掃除する。
+  // - localStorage に絶対座標 {x,y} で保存していた古いキーは、残っていたら掃除する。
   const SS_POS = 'hyoui.session.floatPos';
   const LS_POS_LEGACY_KEYS = ['hyoui.session.floatPos', 'hyoui.session.fabPos'];
 
@@ -1297,7 +1574,7 @@
     return pos;
   }
   // Query パラメータからの初期位置 + デザインヒント指定
-  // (kawaz r40m99: ccmsg 側の＋ボタン被り対策 / r56: ccmsg UI と馴染ませる用の size/bg/fg 追加)。
+  // (位置は ccmsg 側の＋ボタンとの被り対策、size/bg/fg は ccmsg の UI と馴染ませる用)。
   // 優先順位: sessionStorage (pos のみ) > query > default (CSS の右下 1rem、CSS の色/サイズ)。
   //
   // 受理形式 (どちらでも / 両方併用時は個別 param が単一 param を上書き):
@@ -1372,7 +1649,7 @@
     }
     if (design.bg !== null) {
       // bg を CSS custom property 経由でセットし、border / hover 派生色を
-      // color-mix(in oklch, ...) で CSS 側に生成させる (kawaz r56、ccmsg UI 馴染ませ用)。
+      // color-mix(in oklch, ...) で CSS 側に生成させる (ccmsg の UI と馴染ませる用)。
       // design.bg は CSS.supports('color', ...) 検証通過済み → color-mix の引数として
       // 直挿しても injection safe (custom property 値は宣言外へ抜けない)。
       // 数値 70%/85% は「bg より一段明るい border」「bg のわずかに明るい hover」を意図。
@@ -1561,20 +1838,11 @@
     applyEdgePos(target, floatPos);
   });
 
-  function schedule() {
-    if (timer) { clearInterval(timer); timer = null; }
-    // WS 中は reset を伴う fetchScreen をタイマーで走らせない (受け入れ条件)。
-    if (autoEl.checked && !wsIsOpen()) {
-      timer = setInterval(fetchScreen, REFRESH_MS);
-    }
-  }
-
   // ---- DR-0027 Phase 3: WebSocket attach (フルターミナル bridge) ----
   //
-  // WS 接続確立中は screen ポーリングを止め、xterm.js の onData / onBinary で
-  // 生成した raw bytes を WS に投げ、daemon から返ってくる raw stream を
-  // term.write でリアルタイム描画する。WS 切断時は fallback として screen
-  // ポーリング + input 欄経路に戻り、指数バックオフで再接続を試みる。
+  // xterm.js の onData / onBinary で生成した raw bytes を WS に投げ、daemon から返って
+  // くる raw stream を term.write でリアルタイム描画する。WS 切断時は指数バックオフで
+  // 再接続を試み、表示に戻った時は待たずに繋ぎ直す (handleShown)。
   let ws = null;
   let wsReconnectMs = 1000;
   const WS_RECONNECT_MAX_MS = 30000;
@@ -1603,18 +1871,8 @@
   const WS_CLOSE_AUTH_ENDED = 4401;
   const WS_LEADER_TIMEOUT_MS = 5000;
 
-  // 接続状態バッジ (existing status 領域の右側に別 element を新設)。
-  const wsStatusEl = document.createElement('span');
-  wsStatusEl.id = 'wsStatus';
-  wsStatusEl.className = 'meta';
-  wsStatusEl.style.marginLeft = '0.5em';
-  wsStatusEl.textContent = 'ws: init';
-  if (statusEl && statusEl.parentNode) {
-    statusEl.parentNode.appendChild(document.createTextNode(' '));
-    statusEl.parentNode.appendChild(wsStatusEl);
-  }
   function setWsStatus(text) {
-    wsStatusEl.textContent = 'ws: ' + text;
+    if (wsStatusEl) wsStatusEl.textContent = 'ws: ' + text;
   }
   function updateAttachInfo(message) {
     infoAttachMode.textContent = message.mode || 'unknown';
@@ -1623,6 +1881,18 @@
     // attach.info を再 push するため、この更新だけでボタンが消える。
     infoLeaderAction.hidden = !!message.leader;
     if (message.leader) requestLeaderStatus.textContent = '';
+    const becameLeader = message.leader && isLeader !== true;
+    isLeader = !!message.leader;
+    syncSizeNotice();
+    // leader になったら枠に合わせて PTY を resize する (昇格直後も含む)。
+    if (becameLeader) scheduleFit(true);
+  }
+
+  // 旧 daemon (resize-notify-v1 が無い) の非 leader は PTY の寸法を知る手段が無い。
+  // grid が実際と違うと画面が崩れるので、理由と対処を出す。
+  function syncSizeNotice() {
+    if (!sizeNotice) return;
+    sizeNotice.hidden = !(resizeNotify === false && isLeader === false);
   }
 
   // hello が載せてくる intersect 済み cap 集合 (DR-0035 決定 4)。gateway ↔ daemon の
@@ -1678,19 +1948,11 @@
     if (protocolMismatched()) throw new Error(STALE_PAGE_REASON);
     if (!wsIsOpen()) throw new Error('WS is not connected');
     // leader.request 自体は payload を持たない。gateway が takeover 直後に browser の
-    // viewport に合う grid で resize できるよう、既存 resize 制御で FitAddon の現在提案値を
-    // 先に渡す。non-leader なので通常は reject されるが、gateway は提案値を保持する。
-    let cols = term.cols;
-    let rows = term.rows;
-    if (fitAddon) {
-      try {
-        const proposed = fitAddon.proposeDimensions();
-        if (proposed && Number.isFinite(proposed.cols) && Number.isFinite(proposed.rows)) {
-          cols = Math.max(MIN_RESIZE_COLS, Math.floor(proposed.cols));
-          rows = Math.max(MIN_RESIZE_ROWS, Math.floor(proposed.rows));
-        }
-      } catch (_e) { /* current grid fallback */ }
-    }
+    // 枠に合う grid で resize できるよう、既存 resize 制御で今の提案値を先に渡す。
+    // non-leader なので通常は reject されるが、gateway は提案値を保持する。
+    const proposed = proposeGrid();
+    const cols = proposed ? proposed.cols : term.cols;
+    const rows = proposed ? proposed.rows : term.rows;
     try { await sendResizeOverWs(cols, rows); } catch (_e) { /* expected before takeover */ }
 
     const requestId = nextWsLeaderId++;
@@ -1724,8 +1986,8 @@
     requestLeaderStatus.textContent = 'leader を要求中…';
     try {
       const grid = await sendLeaderRequestOverWs();
-      term.resize(grid.cols, grid.rows);
-      if (sizeEl) sizeEl.textContent = `${grid.cols}x${grid.rows}`;
+      // cap がある時の grid は resize.info が変える。
+      if (!resizeNotify) applyGrid(grid.cols, grid.rows);
       requestLeaderStatus.textContent = '';
     } catch (e) {
       requestLeaderStatus.textContent = 'leader 取得失敗: ' + e.message;
@@ -1885,26 +2147,20 @@
     ws.onopen = () => {
       setWsStatus('connected');
       wsReconnectMs = 1000;
-      // WS 接続中は screen ポーリング停止 (= 全履歴再送の回避 + reset による
-      // 選択破棄の防止)。auto refresh checkbox は disable にして UI 上も
-      // 「今は WS が主」であることを示す。
-      if (timer) { clearInterval(timer); timer = null; }
-      autoEl.disabled = true;
-      autoEl.title = 'WS 接続中は auto refresh 無効 (選択保護 / 全履歴再送回避)';
       flushPendingToWs();
-      if (autoResizeEl.checked) scheduleFit(true);
-      // 接続直後は daemon 側が redraw をまだ送っていない可能性がある。
-      // 一度だけ screen dump を fetch して初期状態を xterm に流し込む
-      // (= WS 経由の incremental だけだと画面が空のまま長時間になる懸念を潰す)。
-      fetchScreen();
+      // 接続直後に 1 度だけ screen dump で全状態を復元する (bridge は接続時点以降の
+      // 追記しか出さない)。dump は PTY の寸法で組まれているので、grid をその寸法に
+      // してから書く: cap がある時は最初の resize.info (hello → attach.info →
+      // resize.info → 最初の binary の順に届く) の後、無い時は hello の後。
+      initialScreenPending = true;
     };
     ws.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
-        // Uint8Array を string 化して term.write。xterm.js は string でも
-        // ArrayBuffer でも受けるが、既存 fetchScreen が string で書いているので
-        // 統一しておく (= 差分が出にくい)。
         const u8 = new Uint8Array(ev.data);
         term.write(u8);
+        // cap があっても寸法を名乗らない daemon (handshake に window-size が無い) では
+        // resize.info が来ないので、最初の binary で復元する。
+        fetchInitialScreen();
       } else if (typeof ev.data === 'string') {
         try {
           const message = JSON.parse(ev.data);
@@ -1917,6 +2173,9 @@
             }
             daemonCaps = Array.isArray(message.caps) ? message.caps : [];
             syncCapabilityAffordances();
+            resizeNotify = daemonCaps.includes('resize-notify-v1');
+            syncSizeNotice();
+            if (!resizeNotify) fetchInitialScreen();
             // 認証の期限 (DR-0036 決定 5)。**切らずに延ばす**ので、access が
             // 差し替わったら同じ接続で `auth.extend` を送る。
             armAuthExtend(message.auth_expires_at);
@@ -1937,6 +2196,15 @@
           }
           if (message.kind === 'attach.info') {
             updateAttachInfo(message);
+            return;
+          }
+          if (message.kind === 'resize.info') {
+            // PTY の今の寸法 (DR-0044)。grid の正本。
+            if (Number.isInteger(message.cols) && Number.isInteger(message.rows)
+                && message.cols > 0 && message.rows > 0) {
+              applyGrid(message.cols, message.rows);
+            }
+            fetchInitialScreen();
             return;
           }
           if (message.kind === 'resize.result') {
@@ -1980,16 +2248,16 @@
       infoLeaderAction.hidden = true;
       requestLeaderStatus.textContent = '';
       ws = null;
-      // 再接続先の daemon が同じとは限らないので、cap は不明に戻す。
+      // 再接続先の daemon が同じとは限らないので、cap と leader は不明に戻す。
       daemonCaps = null;
+      resizeNotify = null;
+      isLeader = null;
+      initialScreenPending = false;
       syncCapabilityAffordances();
+      syncSizeNotice();
       rejectPendingWsResizes('WS disconnected before resize completed');
       rejectPendingWsLeaders('WS disconnected before leader request completed');
-      // WS 切断後は fallback ポーリング + auto refresh 再有効化。
-      autoEl.disabled = false;
-      autoEl.title = '';
       if (wsExplicitClose) return;
-      schedule();
       if (ev.code === WS_CLOSE_AUTH_ENDED) {
         // 認証切れは backoff の再接続ループに入れない (同じ access では何度でも
         // 弾かれる)。理由は close reason に載る (期限切れ / 失効 / 延長拒否)。
@@ -2016,31 +2284,50 @@
     wsReconnectMs = Math.min(wsReconnectMs * 2, WS_RECONNECT_MAX_MS);
   }
 
-  window.addEventListener('beforeunload', () => {
+  // 表示に戻った時 (handleShown) に、切れていれば backoff を待たずに繋ぎ直す。
+  function reconnectWsNow() {
+    if (wsExplicitClose || ws) return;
+    if (wsReconnectTimer) {
+      clearTimeout(wsReconnectTimer);
+      wsReconnectTimer = null;
+    }
+    wsReconnectMs = 1000;
+    connectWs();
+  }
+
+  // ページを離れる時 (bfcache に入る時を含む) は WS を閉じる。bfcache から戻った時
+  // (pageshow の persisted) は閉じた印を外して繋ぎ直す。beforeunload で閉じた印だけを
+  // 立てると、bfcache から戻ったページは WS を二度と繋がない。
+  window.addEventListener('pagehide', () => {
     wsExplicitClose = true;
     if (ws) try { ws.close(); } catch (_e) {}
   });
+  window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) return;
+    wsExplicitClose = false;
+    handleShown();
+  });
 
-  autoEl.addEventListener('change', schedule);
-  // refresh ボタン: WS 中に押すと reset が走って現行の選択が消える。
-  // 「明示押下は WS 中でも状態リセットの意図がある」ケース (= 画面が乱れた等) が
-  // あり得るので nop にせず、確認ダイアログでガードする (誤タップ抑止)。
+  let initialScreenPending = false;
+  function fetchInitialScreen() {
+    if (!initialScreenPending) return;
+    initialScreenPending = false;
+    fetchScreen();
+  }
+
+  // 再描画ボタン: daemon の screen dump で画面全体を書き直す (選択と local の
+  // scrollback は dump の内容に置き換わる)。
   refreshBtn.addEventListener('click', () => {
-    if (wsIsOpen()) {
-      if (!confirm('WS 接続中です。refresh すると現在の選択が消えます。実行しますか?')) return;
-    }
+    lastPayload = '';
     fetchScreen();
     refreshSessionStatus();
   });
   // PWA (standalone) 用の全ページリロード。詳細は index.js の該当箇所参照。
   const reloadBtn = document.getElementById('reload');
   if (reloadBtn) reloadBtn.addEventListener('click', () => location.reload());
-  fetchScreen();
   refreshSessionStatus();
-  schedule();
-  // WS attach 開始 (= 成功すればポーリング停止、失敗しても指数バックオフで再試行)。
   connectWs();
-  // status は screen より遅めに poll。
+  // 子の停止は WS に載らないので、自分の session の状態を周期的に引く。
   setInterval(refreshSessionStatus, 5000);
 
   // 招待 URL (`<endpoint>#register=<jwt>`) で開かれたら登録 UI を出す (DR-0036 決定 2)。

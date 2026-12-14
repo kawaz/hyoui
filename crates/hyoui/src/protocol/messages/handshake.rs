@@ -7,7 +7,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-// === handshake field 長さの上限 (R5-H10) ===
+use super::screen::WindowSize;
+
+// === handshake field 長さの上限 ===
 //
 // HandshakeRequest は **認証前** に CBOR decode される (= token 検証より前)。
 // schema 上は `caps: Vec<String>` / `token: Option<String>` で長さ無制限のため、
@@ -106,4 +108,14 @@ pub struct HandshakeResponse {
     /// handshake 完了時点で子 process group が stopped か。
     #[serde(default)]
     pub child_stopped: bool,
+    /// handshake 完了時点の session の画面寸法 (DR-0044)。
+    ///
+    /// daemon の screen state の寸法で、daemon が PTY に最後に設定した寸法と同じ。
+    /// handshake の直後に届く attach 復元の redraw もこの寸法で組まれる。以後の変化は
+    /// `resize.notify` (cap `resize-notify-v1`) で届く。
+    ///
+    /// `None` は「不明」: この field を載せない daemon から受け取った場合 (wire 上で
+    /// 欠落していれば serde default で `None` になる)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_size: Option<WindowSize>,
 }

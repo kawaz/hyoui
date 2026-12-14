@@ -21,7 +21,7 @@ pub fn now_unix_ms() -> u64 {
 /// `clock_gettime(CLOCK_MONOTONIC)` as a `Duration` since some unspecified
 /// epoch.
 ///
-/// # Suspend behavior (OS-dependent, R5-M21)
+/// # Suspend behavior (OS-dependent)
 ///
 /// `CLOCK_MONOTONIC` does **not** have a portable definition for what happens
 /// while the system is suspended (S3/S4):
@@ -49,7 +49,6 @@ mod tests {
 
     #[test]
     fn monotonic_is_nonzero_and_nondecreasing() {
-        // mirrors ffi_wbtest.mbt: "clock_monotonic_ms: monotonic and positive"
         let t1 = clock_monotonic().expect("clock");
         assert!(t1 > Duration::ZERO);
         let t2 = clock_monotonic().expect("clock");

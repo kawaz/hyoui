@@ -1,5 +1,7 @@
-// DR-0036 W2-5 の gate: reference `auth-patterns/multi-tab-token-refresh` が
-// 「テストで固定する」と列挙した 7 性質を、そのまま 7 つの test にする。
+// 複数タブで 1 本の access を共有しながら refresh する協調 (DR-0036 決定 5) が守る
+// 7 つの性質 (2 つのタブの access が同時に切れても refresh は 1 回だけ走る、期限切れの
+// 値は配らない、など) を、そのまま 7 つの test にする。性質の出どころ:
+// https://github.com/kawaz/claude-rules-personal/blob/main/reference/auth-patterns/multi-tab-token-refresh.md
 //
 // 対象は `assets/auth-share.js` の協調 core。**assets 側を本物のまま読む**
 // (= 写しを作らない)。`node --test` で回し、`just test-js` / CI の js job が呼ぶ。
@@ -212,7 +214,7 @@ test('開いたばかりのタブは、問い合わせで既に立っている�
   await established.share.ensure();
 
   // **後から開いたタブは、自分が存在する前に配られたものを受け取れない。**
-  // listen しているだけでは永久に届かないので、問い合わせる側に回る (reference 手順 3)。
+  // listen しているだけでは永久に届かないので、問い合わせる側に回る。
   const opened = createTab({ locks, hub, now, serve, sub: 'sub-1' });
   const access = await opened.share.ensure();
 
@@ -315,7 +317,7 @@ test('endpoint が違うタブ、sub が違うタブとは調停しない', asyn
 // ---- 上の 7 性質の土台になる 2 点 ----
 
 test('sub が分かる前は endpoint だけの key で待ち、確定後に張り替える', async () => {
-  // reference 手順 5。ログイン前のタブは自分の sub を知らない。
+  // ログイン前のタブは自分の sub を知らない。
   const hub = createChannelHub();
   const anonymous = createTab({
     hub,
@@ -341,7 +343,7 @@ test('sub が分かる前は endpoint だけの key で待ち、確定後に張�
 });
 
 test('拒否された値は捨てて取り直す (backoff ループに入らない)', async () => {
-  // reference 手順 4 の順序。同じ値の再提示を繰り返さない。
+  // 拒否された時は、他タブの値 → ロック付き refresh → 再認証の順に進む。同じ値の再提示を繰り返さない。
   const locks = createLockManager();
   const hub = createChannelHub();
   let clock = 1_000;

@@ -7,7 +7,7 @@
 #![allow(dead_code)] // 各 test は subset しか使わないため
 
 use std::io;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -47,6 +47,7 @@ impl MockDaemon {
                     leader: false,
                     mode,
                     child_stopped: false,
+                    window_size: None,
                 }),
             );
             script(stream);
@@ -57,7 +58,7 @@ impl MockDaemon {
     pub fn spawn_raw(script: impl FnOnce(&mut UnixStream) + Send + 'static) -> MockDaemon {
         let dir = tempfile::TempDir::new().expect("tempdir");
         let socket = dir.path().join("mock.sock");
-        let listener = UnixListener::bind(&socket).expect("bind mock daemon");
+        let listener = sockat::bind(&socket).expect("bind mock daemon");
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept client");
             stream

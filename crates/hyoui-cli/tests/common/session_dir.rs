@@ -115,7 +115,7 @@ pub fn reap_sessions_under(root: &Path) {
 /// socket に connect できるか (= listen している daemon が居るか)。
 ///
 /// `<root>/sessions/<uuid>.sock` は `sun_path` に収まらない長さになりうるので、hyoui の
-/// connect (= 長いパスは dir の fd 基準で開く、DR-0041 決定 5) を使う。
+/// connect (= 長いパスも sockat が短い綴りで開く、DR-0041 決定 5) を使う。
 fn connectable(sock: &Path) -> bool {
     hyoui::sys::socket::connect(sock).is_ok()
 }

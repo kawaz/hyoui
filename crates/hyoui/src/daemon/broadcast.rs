@@ -34,12 +34,12 @@
 //! ([`CLOSE_FLUSH_TIMEOUT`]) で close する。closing の数は [`MAX_CLOSING_CLIENTS`] までで、
 //! 超えた分は書き残しを捨ててその場で close する (fd を上限なく握らない)。
 //!
-//! ## payload sharing (R5-H9)
+//! ## payload sharing
 //!
 //! broadcast 系の payload は [`SharedBytes`] (= `Arc<Vec<u8>>`) で共有する。
 //! 1 frame を encode した直後に `Arc::new` で wrap し、各 client への enqueue は
 //! `Arc::clone` (= refcount 加算のみ、bytes copy なし) で渡す。これにより
-//! `N clients × frame_size` 分の memcpy が消える (R5-PERF-H1 / R5-H9)。
+//! `N clients × frame_size` 分の memcpy が消える。
 //! payload は最後の Arc が drop された時点で解放される (= 全 client が socket 送信を
 //! 完了した後)。
 //!
@@ -63,7 +63,7 @@ use crate::protocol::{ControlMessage, Frame, FrameDecoder, Mode};
 use crate::sys::clock::now_unix_ms;
 use crate::sys::poll::{PollFlags, poll};
 
-/// daemon が同時 attach を許す client 数上限 (= D6 集合 backpressure DoS 対策)。
+/// daemon が同時 attach を許す client 数上限 (= 集合 backpressure DoS 対策)。
 /// 超過した accept は即 socket close で reject。`client_buffer_bytes` が 8 MiB の
 /// 場合、64 clients × 8 MiB = 最大 512 MiB の queue 占有が理論上限。
 pub(super) const MAX_CLIENTS_PER_DAEMON: usize = 64;
@@ -98,7 +98,7 @@ pub(super) const MAX_CLOSING_CLIENTS: usize = MAX_CLIENTS_PER_DAEMON;
 /// 読む client への中継が子の出力に追いつく。64 client でも 1 周の書き込みは 4 MiB まで。
 pub(super) const WRITE_BUDGET_PER_PASS: usize = 64 * 1024;
 
-/// broadcast payload の共有所有型 (R5-H9 zero-copy 化)。
+/// broadcast payload の共有所有型 (zero-copy 化)。
 ///
 /// 1 frame の encode 済 bytes を `Arc::new` で wrap し、`Arc::clone` で
 /// N clients に配布する。payload bytes 自体は最後の Arc が drop された時点で解放される。
@@ -212,7 +212,7 @@ pub(super) struct ClientHandle {
     /// 受信 subscription (= broadcast の encoding 種類を切り替える)。
     pub(super) subscription: Subscription,
     /// handshake 後の有効 capability 集合 (= MVP_CAPS と req.caps の intersect)。
-    /// D7: 後続 message の処理で「cap が無いのに該当 message を送ってきた」を
+    /// 後続 message の処理で「cap が無いのに該当 message を送ってきた」を
     /// reject する。
     pub(super) negotiated_caps: Vec<String>,
     /// client との socket (O_NONBLOCK)。
@@ -545,7 +545,7 @@ pub(super) fn broadcast_master_bytes(
     bytes: &[u8],
     ts: Instant,
 ) -> Vec<u64> {
-    // R5-H9: payload を 1 度だけ encode し、`Arc<Vec<u8>>` で wrap して
+    // payload を 1 度だけ encode し、`Arc<Vec<u8>>` で wrap して
     // N clients に `Arc::clone` (= refcount 加算のみ、bytes copy なし) で配布する。
     let raw_frame_bytes: Option<SharedBytes> = if clients
         .iter()
@@ -615,7 +615,7 @@ pub(super) fn broadcast_control(clients: &mut [ClientHandle], msg: &ControlMessa
     {
         return Vec::new();
     }
-    // R5-H9: encode 結果を `Arc` で wrap し、N clients に zero-copy 配布。
+    // encode 結果を `Arc` で wrap し、N clients に zero-copy 配布。
     broadcast_bytes(clients, Arc::new(frame_bytes))
 }
 
@@ -669,7 +669,7 @@ pub(super) fn broadcast_control_with_cap(
 /// 戻り値: backpressure overflow で disconnect すべき client の
 /// `client_id` 一覧 (Phase 12)。
 pub(super) fn broadcast_bytes(clients: &mut [ClientHandle], payload: SharedBytes) -> Vec<u64> {
-    // R5-H9: caller が 1 度だけ `Arc::new` した payload を受け取り、各 client
+    // caller が 1 度だけ `Arc::new` した payload を受け取り、各 client
     // へは `Arc::clone` (refcount 加算のみ) で配布する。旧実装は `Vec<u8>::clone`
     // (= memcpy O(payload.len())) を N clients 分繰り返していた。
     let mut overflow_ids: Vec<u64> = Vec::new();

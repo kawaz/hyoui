@@ -1,7 +1,7 @@
 //! 子 PTY の lifecycle 追跡 (DR-0009 Phase A 前半で `session.rs` から分離)。
 //!
 //! - [`ChildLifecycle`] / [`ChildState`]: SIGSTOP/SIGCONT を取りこぼさない
-//!   子 process 状態 machine (R4-H14)
+//!   子 process 状態 machine
 //! - [`ALIVE_RETRY_INTERVAL`] / [`STOPPED_POLL_INTERVAL`]: serve_loop 内で
 //!   状態に応じて使い分ける poll interval
 //!
@@ -16,12 +16,12 @@ use nix::unistd::Pid;
 /// transient 偽 EOF を吸収する用途なので短く (= 200Hz)。
 pub(super) const ALIVE_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
 
-/// 子が SIGTSTP/SIGSTOP で stopped 中の master poll 間隔 (R4-H14)。
+/// 子が SIGTSTP/SIGSTOP で stopped 中の master poll 間隔。
 /// 子から出力が来る見込みが無いため大きめに (= ~2Hz)。子の復帰検出そのものは
 /// serve_loop が stopped 中に張る poll timeout cap 側が担う。
 pub(super) const STOPPED_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// 子 process の状態判定結果 (R4-H14: Stopped と Continued を区別)。
+/// 子 process の状態判定結果 (Stopped と Continued を区別)。
 #[derive(Debug)]
 pub(super) enum ChildState {
     /// 子は exit 済。`Some(code)` は実 exit code、`None` は transient で取得不能。
@@ -55,7 +55,7 @@ pub(super) enum ChildTransition {
     Exited(Option<i32>),
 }
 
-/// 子の lifecycle 追跡 (R4-H14)。
+/// 子の lifecycle 追跡。
 ///
 /// `waitpid` の Stopped / Continued は **state transition でしか報告されない**
 /// (= kernel が wait queue から消費したら以降は StillAlive)。busy-wait を避ける
@@ -82,7 +82,7 @@ impl ChildLifecycle {
     /// queue から消費すると以降 StillAlive を返す)。そのため「daemon が SIGCONT で
     /// 起きた時、子が stopped なら起こす」判定で自前 `waitpid` を再度呼んでも既に
     /// transition が消費済で取り出せない。本 accessor で latch 済の状態を参照することで
-    /// この取りこぼしを回避する (= issue 2026-06-11 優先2 の root cause)。
+    /// この取りこぼしを回避する。
     pub(super) fn is_stopped(&self) -> bool {
         self.stopped
     }

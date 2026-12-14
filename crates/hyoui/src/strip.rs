@@ -80,7 +80,7 @@ pub fn strip_ansi(input: &[u8]) -> Vec<u8> {
 }
 
 /// Stateful ANSI escape stripper that carries an in-progress escape across
-/// chunk boundaries (R4-H3).
+/// chunk boundaries.
 ///
 /// `strip_ansi` is stateless: each call treats input as a self-contained
 /// buffer, so an ESC sequence split across two adjacent PTY reads is mis-
@@ -396,7 +396,7 @@ mod tests {
         assert_eq!(normalize_crlf(b"a\r\nb\r\nc"), b"a\r\nb\r\nc");
     }
 
-    // ---- StripAnsiCarry (R4-H3): chunk-boundary handling ----
+    // ---- StripAnsiCarry: chunk-boundary handling ----
 
     #[test]
     fn carry_no_escape_passes_through() {

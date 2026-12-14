@@ -1,100 +1,189 @@
-// hyoui web — session list page.
-// Polls /api/sessions every few seconds and renders a table.
+// hyoui web — session 一覧ページ。
+//
+// 一覧はページを開いた時と「一覧を更新」を押した時にだけ取得する。絞り込みと
+// 並べ替えは手元の直近の取得結果に対して行い、再取得しない。
 (() => {
   // gateway のマウント先は JS が location から 1 回決める (DR-0035 決定 6)。
   const { indexEndpoint, resolve } = window.hyouiContract;
   const ENDPOINT = indexEndpoint();
+  const VIEW = window.hyouiSessionsView;
 
   // 認証 (DR-0036)。一覧は `/api/*` なので登録済みの端末でしか読めない。401 は
   // ページ内 overlay のログイン UI で受ける (= redirect しない、決定 1)。
   const AUTH = window.hyouiAuth.createAuth(ENDPOINT);
 
-  const REFRESH_MS = 3000;
   const tbody = document.querySelector('#sessions tbody');
+  const headers = document.querySelectorAll('#sessions thead th[data-sort]');
+  const queryEl = document.getElementById('query');
+  const countEl = document.getElementById('count');
   const statusEl = document.getElementById('status');
   const emptyEl = document.getElementById('empty');
-  const autoEl = document.getElementById('auto');
   const refreshBtn = document.getElementById('refresh');
+  const reloadBtn = document.getElementById('reload');
 
-  let timer = null;
-  // 直近の取得結果。ヘッダクリック時に再 fetch せず並べ替えるために保持する。
-  let sessions = [];
-  // sort 状態。key === null はサーバ返却順 (= 未ソート)。
-  let sortKey = null;
-  let sortAsc = true;
+  // クエリと並べ替えはタブ内で保つ。PWA には戻るボタンが無く、session ページの
+  // 「← sessions」は通常の遷移なので、保存しないと戻るたびに消える。
+  const STORE_KEY = 'hyoui.index.view';
 
-  function esc(s) {
-    if (s === null || s === undefined) return '';
-    return String(s).replace(/[&<>"']/g, (c) => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-    }[c]));
+  function loadView() {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(STORE_KEY) ?? 'null');
+      if (saved && typeof saved === 'object') {
+        return {
+          query: typeof saved.query === 'string' ? saved.query : '',
+          sortKey: VIEW.COLUMNS.includes(saved.sortKey) ? saved.sortKey : null,
+          sortAsc: saved.sortAsc !== false,
+        };
+      }
+    } catch (_e) {
+      // 読めない保存値は捨てて既定から始める。
+    }
+    return { query: '', sortKey: null, sortAsc: true };
   }
 
-  function fmtArgv(a) {
-    if (!Array.isArray(a)) return '';
-    return a.join(' ');
-  }
-
-  // 起動からの経過を短く整形 (= "3d 4h", "5h 12m", "42m", "18s")。
-  // 精度は「一覧の目視で状況を掴む」用途、時計としては使わない。
-  function fmtUptime(startedUnixMs) {
-    if (!startedUnixMs || typeof startedUnixMs !== 'number') return '';
-    const sec = Math.max(0, Math.floor((Date.now() - startedUnixMs) / 1000));
-    const d = Math.floor(sec / 86400);
-    const h = Math.floor((sec % 86400) / 3600);
-    const m = Math.floor((sec % 3600) / 60);
-    if (d > 0) return `${d}d ${h}h`;
-    if (h > 0) return `${h}h ${m}m`;
-    if (m > 0) return `${m}m`;
-    return `${sec}s`;
-  }
-
-  function fmtStarted(startedUnixMs) {
-    if (!startedUnixMs) return '';
-    try { return new Date(startedUnixMs).toISOString(); } catch { return ''; }
-  }
-
-  // ソート用の比較値。数値カラムは数値、それ以外は小文字文字列を返す。
-  // uptime は「経過時間の長さ」で比べる (= started_unix_ms の大小とは逆向き)。
-  function sortValue(s, key) {
-    switch (key) {
-      case 'session_id': return String(s.session_id || '').toLowerCase();
-      case 'status': return (s.status === 'stopped' || s.child_stopped)
-        ? 'stopped' : String(s.status || '').toLowerCase();
-      case 'uptime': return s.started_unix_ms ? Date.now() - s.started_unix_ms : -1;
-      case 'clients': return Number(s.clients ?? -1);
-      case 'suspend': return String(s.on_child_suspend || '').toLowerCase();
-      case 'version': return String(s.daemon_version || '').toLowerCase();
-      case 'argv': return fmtArgv(s.argv).toLowerCase();
-      case 'cwd': return String(s.cwd || '').toLowerCase();
-      default: return '';
+  function saveView() {
+    try {
+      sessionStorage.setItem(STORE_KEY, JSON.stringify(view));
+    } catch (_e) {
+      // 保存できない環境ではタブ内保持を諦める (表示には影響しない)。
     }
   }
 
-  function sorted(list) {
-    if (!sortKey) return list;
-    const dir = sortAsc ? 1 : -1;
-    return list.slice().sort((a, b) => {
-      const va = sortValue(a, sortKey);
-      const vb = sortValue(b, sortKey);
-      if (va < vb) return -dir;
-      if (va > vb) return dir;
-      return 0;
-    });
+  const view = loadView();
+  // 直近の取得結果。null は「まだ 1 度も取れていない」。
+  let sessions = null;
+  // 取得した時刻。uptime はこの時点の値で表示する (= 表示中の一覧は 1 時点の写し)。
+  let fetchedAtMs = 0;
+  let fetching = false;
+
+  queryEl.value = view.query;
+
+  function sessionHref(session) {
+    return resolve(ENDPOINT, 'sessions/' + encodeURIComponent(session.session_id));
   }
 
-  // ヘッダの矢印表示と aria-sort を現在の状態に合わせる。
+  // クエリに一致した文字の塗り (CSS Custom Highlight API)。DOM を書き換えずに
+  // 範囲だけを登録するので、リンクやセルの構造に触れない。
+  const HIGHLIGHT_NAME = 'hyoui-match';
+  const canHighlight = typeof CSS !== 'undefined' && 'highlights' in CSS && typeof Highlight === 'function';
+
+  // 1 セル。中身は横スクロールする箱に入れ、折り返さず、省略記号も出さない。
+  // `text` はセルの表示文字列で、照合と一致範囲はこれに対して求める。
+  // 一致があればセルに印 (has-match) を付け、一致範囲の Range を `found` に足す。
+  function cell(key, text, content, extraClass, terms, found) {
+    const td = document.createElement('td');
+    td.className = 'c-' + key + (extraClass ? ' ' + extraClass : '');
+    const box = document.createElement('div');
+    box.className = 'cell';
+    if (content === null) {
+      if (text === '') td.classList.add('is-empty');
+      box.textContent = text;
+    } else {
+      box.append(content);
+    }
+    td.append(box);
+    const ranges = VIEW.matchRanges(text, terms);
+    if (ranges.length > 0) {
+      td.classList.add('has-match');
+      // セルの文字列は 1 つのテキストノードに入っている (textContent で入れるため)。
+      const node = document.createTreeWalker(box, NodeFilter.SHOW_TEXT).nextNode();
+      if (node && node.data === text) {
+        for (const [start, end] of ranges) {
+          const range = new Range();
+          range.setStart(node, start);
+          range.setEnd(node, end);
+          found.push(range);
+        }
+      }
+    }
+    return td;
+  }
+
+  function renderRow(session, terms, found) {
+    const cells = VIEW.displayCells(session, fetchedAtMs);
+    const status = cells.status;
+    const tr = document.createElement('tr');
+    tr.dataset.status = status;
+
+    let idContent = null;
+    if (VIEW.isOpenable(session)) {
+      const a = document.createElement('a');
+      a.href = sessionHref(session);
+      a.textContent = cells.session_id;
+      idContent = a;
+    }
+
+    const statusLabel = document.createElement('span');
+    statusLabel.className = 'status-label';
+    statusLabel.dataset.status = status;
+    statusLabel.textContent = status;
+
+    const hasArgv = Array.isArray(session.argv) && session.argv.length > 0;
+    const startedTitle = typeof session.started_unix_ms === 'number' && session.started_unix_ms > 0
+      ? 'started ' + new Date(session.started_unix_ms).toISOString()
+      : '';
+
+    const tds = [
+      cell('session_id', cells.session_id, idContent, '', terms, found),
+      cell('status', cells.status, statusLabel, '', terms, found),
+      cell('argv', cells.argv, null, hasArgv ? '' : 'is-reason', terms, found),
+      cell('cwd', cells.cwd, null, '', terms, found),
+      cell('uptime', cells.uptime, null, '', terms, found),
+      cell('clients', cells.clients, null, '', terms, found),
+      cell('suspend', cells.suspend, null, '', terms, found),
+      cell('version', cells.version, null, '', terms, found),
+    ];
+    if (startedTitle) tds[4].title = startedTitle;
+    tr.append(...tds);
+    return tr;
+  }
+
+  // ヘッダの矢印と aria-sort を現在の並べ替えに合わせる。
   function syncHeaders() {
-    for (const th of document.querySelectorAll('#sessions thead th[data-sort]')) {
-      const active = th.dataset.sort === sortKey;
-      th.classList.toggle('sorted', active);
-      th.dataset.dir = active ? (sortAsc ? 'asc' : 'desc') : '';
-      th.setAttribute('aria-sort', active ? (sortAsc ? 'ascending' : 'descending') : 'none');
+    for (const th of headers) {
+      const active = th.dataset.sort === view.sortKey;
+      th.setAttribute('aria-sort', active ? (view.sortAsc ? 'ascending' : 'descending') : 'none');
     }
+  }
+
+  function render() {
+    syncHeaders();
+    if (sessions === null) return;
+    const terms = VIEW.parseQuery(view.query);
+    const shown = VIEW.sortSessions(sessions, view.sortKey, view.sortAsc, fetchedAtMs)
+      .filter((s) => VIEW.matchesTerms(VIEW.displayCells(s, fetchedAtMs), terms));
+
+    const found = [];
+    tbody.replaceChildren(...shown.map((s) => renderRow(s, terms, found)));
+    if (canHighlight) {
+      if (found.length > 0) CSS.highlights.set(HIGHLIGHT_NAME, new Highlight(...found));
+      else CSS.highlights.delete(HIGHLIGHT_NAME);
+    }
+    countEl.textContent = `${shown.length} / ${sessions.length} 件`;
+
+    if (sessions.length === 0) {
+      emptyEl.replaceChildren(
+        'session はありません。',
+        document.createElement('br'),
+        Object.assign(document.createElement('code'), { textContent: 'hyoui run <cmd>' }),
+        ' で起動すると、ここに並びます。',
+      );
+      emptyEl.hidden = false;
+    } else if (shown.length === 0) {
+      emptyEl.replaceChildren(
+        'クエリに一致する session はありません。',
+        document.createElement('br'),
+        'クエリを変えるか消してください。',
+      );
+      emptyEl.hidden = false;
+    } else {
+      emptyEl.hidden = true;
+    }
+    document.body.dataset.listState = sessions.length === 0 ? 'none' : shown.length === 0 ? 'unmatched' : 'shown';
   }
 
   // index ページは WS を持たないので、世代の検出点は `/version` の protocol になる
-  // (DR-0035 決定 3)。一覧取得と同じ周期に乗せる (= 往復は増えるが頻度は変わらない)。
+  // (DR-0035 決定 3)。一覧の取得と同じ時に確かめる。
   async function fetchProtocol() {
     try {
       const r = await fetch(resolve(ENDPOINT, 'version'), { cache: 'no-store' });
@@ -106,93 +195,63 @@
     }
   }
 
+  function timeText(date) {
+    return date.toLocaleTimeString('ja-JP', { hour12: false });
+  }
+
   async function fetchSessions() {
-    statusEl.textContent = 'fetching…';
+    if (fetching) return;
+    fetching = true;
+    refreshBtn.disabled = true;
+    statusEl.classList.remove('is-error');
+    statusEl.textContent = '取得中';
     fetchProtocol();
     try {
       const r = await AUTH.fetch('api/sessions', { cache: 'no-store' });
       if (!r.ok) throw await window.hyouiContract.httpError(r);
       const list = await r.json();
-      render(list);
-      statusEl.textContent = 'updated ' + new Date().toLocaleTimeString();
+      sessions = Array.isArray(list) ? list : [];
+      fetchedAtMs = Date.now();
+      render();
+      statusEl.textContent = `${timeText(new Date(fetchedAtMs))} に取得`;
     } catch (e) {
-      statusEl.textContent = 'error: ' + e.message;
+      statusEl.classList.add('is-error');
+      statusEl.textContent = `取得できません: ${e.message}`;
+    } finally {
+      fetching = false;
+      refreshBtn.disabled = false;
     }
   }
 
-  function render(list) {
-    sessions = Array.isArray(list) ? list : [];
-    tbody.innerHTML = '';
-    syncHeaders();
-    if (sessions.length === 0) {
-      emptyEl.hidden = false;
-      return;
-    }
-    emptyEl.hidden = true;
-    for (const s of sorted(sessions)) {
-      const tr = document.createElement('tr');
-      const isLive = s.status === 'live';
-      const isStopped = s.status === 'stopped' || !!s.child_stopped;
-      tr.className = 'row-' + esc(s.status || 'unknown');
-      const link = isLive || isStopped
-        ? `<a href="${esc(resolve(ENDPOINT, 'sessions/' + encodeURIComponent(s.session_id)))}">${esc(s.session_id)}</a>`
-        : esc(s.session_id);
-      const statusCell = isStopped
-        ? `<span class="badge badge-stopped" title="child is stopped (SIGSTOP)">⏸ stopped</span>`
-        : (isLive ? `<span class="badge badge-live" title="live">● live</span>` : esc(s.status));
-      const uptime = fmtUptime(s.started_unix_ms);
-      const startedTitle = fmtStarted(s.started_unix_ms);
-      // suspend policy: null (旧 daemon) or "notify" / "auto-resume"。
-      const suspend = s.on_child_suspend
-        ? `<span title="${esc(s.on_child_suspend)}">${esc(s.on_child_suspend)}</span>`
-        : `<span class="muted" title="旧 daemon or 未報告">-</span>`;
-      const version = s.daemon_version
-        ? `<code title="daemon binary version">${esc(s.daemon_version)}</code>`
-        : `<span class="muted" title="旧 daemon or 未報告">-</span>`;
-      const clientsCell = (s.clients ?? '') === '' ? '' :
-        `<span title="attached clients">${esc(s.clients)}</span>`;
-      const argvStr = fmtArgv(s.argv);
-      const cwdStr = s.cwd || '';
-      tr.innerHTML = [
-        `<td>${link}</td>`,
-        `<td>${statusCell}</td>`,
-        `<td class="uptime" title="started ${esc(startedTitle)}">${esc(uptime)}</td>`,
-        `<td>${clientsCell}</td>`,
-        `<td class="suspend">${suspend}</td>`,
-        `<td>${version}</td>`,
-        `<td class="argv" title="${esc(argvStr)}"><code>${esc(argvStr)}</code></td>`,
-        `<td class="cwd" title="${esc(cwdStr)}">${esc(cwdStr)}</td>`,
-      ].join('');
-      tbody.appendChild(tr);
-    }
-  }
-
-  function schedule() {
-    if (timer) { clearInterval(timer); timer = null; }
-    if (autoEl.checked) {
-      timer = setInterval(fetchSessions, REFRESH_MS);
-    }
-  }
-
-  // ヘッダクリックでソート。同じ列を再クリックすると昇順/降順をトグルする。
-  // 再 fetch はせず、保持済みの直近取得結果を並べ替えるだけ。
-  for (const th of document.querySelectorAll('#sessions thead th[data-sort]')) {
-    th.addEventListener('click', () => {
+  // ヘッダで並べ替え。同じ列をもう 1 度押すと昇順と降順が入れ替わる。
+  for (const th of headers) {
+    th.querySelector('button').addEventListener('click', () => {
       const key = th.dataset.sort;
-      if (sortKey === key) sortAsc = !sortAsc;
-      else { sortKey = key; sortAsc = true; }
-      render(sessions);
+      if (view.sortKey === key) view.sortAsc = !view.sortAsc;
+      else { view.sortKey = key; view.sortAsc = true; }
+      saveView();
+      render();
     });
   }
 
-  autoEl.addEventListener('change', schedule);
+  queryEl.addEventListener('input', () => {
+    view.query = queryEl.value;
+    saveView();
+    render();
+  });
+
   refreshBtn.addEventListener('click', fetchSessions);
-  // PWA (standalone) 用の全ページリロード。アドレスバーの再読み込みが無い
-  // ホーム画面追加時の retreat 手段。screen refresh (= 一覧再取得) と役割分担。
-  const reloadBtn = document.getElementById('reload');
-  if (reloadBtn) reloadBtn.addEventListener('click', () => location.reload());
+  // ページ全体の再読み込み。アドレスバーの無い PWA (standalone) で、版の入れ替わり後に
+  // 新しい assets を読み直す手段。一覧の再取得 (refresh) とは別物。
+  reloadBtn.addEventListener('click', () => location.reload());
+
+  // 戻る操作で bfcache から復元された時は、開き直しとして一覧を取り直す。
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) fetchSessions();
+  });
+
+  syncHeaders();
   fetchSessions();
-  schedule();
 
   // 招待 URL (`<endpoint>#register=<jwt>`) で開かれたら登録 UI を出す (DR-0036 決定 2)。
   // fragment は server に送られないので、ここで読むのが唯一の経路である。
@@ -203,5 +262,4 @@
       console.error('hyoui: registration failed', error);
     });
   }
-
 })();

@@ -7,8 +7,7 @@
 //! この経路は `hyoui input` (= ack を同期消費する自動化 API) と独立で、e2e が
 //! 1 件も無いと「daemon が新 frame type を返すようになった時に interactive 打鍵が
 //! 全滅する」退行を検出できない。実際に DR-0021 land 時、run loop が RawAck を
-//! unknown frame 扱いして初回打鍵で client が異常終了する退行が起きた
-//! (docs/issue/2026-07-03-bug-attach-run-loop-drops-rawack.md)。
+//! unknown frame 扱いして初回打鍵で client が異常終了する退行が起きた。
 //!
 //! `#[ignore]`: 子 process + 実 PTY + daemon 起動を伴うため、`--ignored` 実行。
 

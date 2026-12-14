@@ -30,7 +30,7 @@ use std::time::Instant;
 use crate::Error;
 use crate::protocol::messages::{
     ErrorCode, ErrorMessage, LeaderNotify, MAX_CAP_LEN, MAX_CAPS_COUNT, MAX_TOKEN_LEN, ModeChange,
-    SessionMode,
+    ScreenWindowSize, SessionMode,
 };
 use crate::protocol::{
     ControlMessage, Frame, HandshakeRequest, HandshakeResponse, MVP_CAPS, TYPE_CBOR_CONTROL,
@@ -48,7 +48,7 @@ use super::lock::{SessionState, elevate_next_leader, should_assign_leader};
 use super::reducer::{self, DaemonState, translate};
 use super::screen::{ScreenState, build_attach_redraw};
 
-/// R4-C3: handshake (= 1 client の HandshakeRequest 受信 + token 検証) を完了
+/// handshake (= 1 client の HandshakeRequest 受信 + token 検証) を完了
 /// させるまでの上限時間。これを超過した pending handshake は socket close して
 /// 当該 worker thread の流れを中断する (= slow-loris DoS 防止)。
 ///
@@ -59,7 +59,7 @@ pub(super) const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::f
 
 /// daemon が同時に走らせて良い pending handshake worker 数の上限。
 ///
-/// R5-H2: 旧実装は `MAX_CLIENTS_PER_DAEMON` (= 64) と同じ値で **合算頭打ち**
+/// 旧実装は `MAX_CLIENTS_PER_DAEMON` (= 64) と同じ値で **合算頭打ち**
 /// していたため、正常 attach 64 client が居る状態では新規接続が無条件に reject
 /// されていた (= 「64 client 占有しただけで以降の attach 不能」運用事故)。
 /// 現実装では pending と attached を **独立 cap** にし、handshake 中の slow-loris
@@ -91,14 +91,14 @@ pub(super) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 /// 新規 client の accept 結果。
 pub(super) struct AcceptedClient {
     pub(super) handle: ClientHandle,
-    /// この client が leader として確定されたか (= Phase 10 leader assignment)。
+    /// この client が leader として確定されたか (= leader assignment)。
     pub(super) became_leader: bool,
     /// `--detach-others` 要求 (DR-0020 §4)。push 完了後に自分以外の全 client を
     /// drop して奪取する。
     pub(super) detach_others: bool,
 }
 
-/// R4-C3: handshake worker thread が完了時に返す中間結果。
+/// handshake worker thread が完了時に返す中間結果。
 ///
 /// 成功時は (stream, req, intersect) を main thread (= serve_loop) に渡し、main thread 側で
 /// leader 判定 + `ClientHandle` 構築 + response の enqueue を行う。worker は stream を手放した
@@ -107,7 +107,7 @@ pub(super) struct AcceptedClient {
 /// 送ってから socket を drop し、本構造体は `Err` で main thread に届く。
 pub(super) type HandshakeStageOk = (UnixStream, HandshakeRequest, Vec<String>);
 
-/// R4-C3: pending handshake (= worker thread が走っている in-flight な handshake)。
+/// pending handshake (= worker thread が走っている in-flight な handshake)。
 ///
 /// `rx` に worker が完了結果を流す。`started_at` から `HANDSHAKE_TIMEOUT` を超えても
 /// 完了しない場合は serve_loop が drop する (= socket を drop することで worker の
@@ -127,7 +127,7 @@ pub(super) struct PendingHandshake {
     _worker: std::thread::JoinHandle<()>,
 }
 
-/// R4-C3: listener から 1 client を accept し、handshake を別 thread で進める。
+/// listener から 1 client を accept し、handshake を別 thread で進める。
 ///
 /// 戻り値の [`PendingHandshake`] の `rx` が `Ok((stream, req, intersect))` を
 /// 通知してきたら、`finalize_accepted_client` で `ClientHandle` 構築 + response の enqueue
@@ -149,7 +149,7 @@ pub(super) fn spawn_handshake_worker(
     let fd: OwnedFd = listener.accept()?;
     let stream = unix_stream_from_owned_fd(fd);
 
-    // R4-C3: handshake 用の read/write を時間で頭打ち。slow-loris client が
+    // handshake 用の read/write を時間で頭打ち。slow-loris client が
     // byte をだらだら送っても、socket I/O が EWOULDBLOCK で error 化して worker が
     // HANDSHAKE_TIMEOUT 以内に必ず終わる。
     let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
@@ -183,7 +183,7 @@ pub(super) fn spawn_handshake_worker(
     })
 }
 
-/// R4-C3: worker thread 側で実行する handshake 受信 + token 検証 stage。
+/// worker thread 側で実行する handshake 受信 + token 検証 stage。
 ///
 /// 成功時: (req, intersect) を返す。**response はまだ送らない** (= leader 判定が
 /// 必要なので main thread に任せる)。
@@ -204,7 +204,7 @@ fn do_handshake_stage(
         _ => return Err(Error::Invalid("first message must be handshake.request")),
     };
 
-    // R5-H10: 認証 (token 検証) より前に caps / token の長さを cap する。
+    // 認証 (token 検証) より前に caps / token の長さを cap する。
     // 旧実装は serde decode 通過した HandshakeRequest を無条件で握っており、
     // 1 worker あたり 16 MiB frame 上限ぎりぎりの caps/token を保持できた。
     // `MAX_PENDING_HANDSHAKES = 64` と組み合わさると認証前段階で
@@ -226,9 +226,8 @@ fn do_handshake_stage(
     // token validation: `config.expected_token` が Some なら client が同一 token を
     // 提示する必要あり。不一致なら handshake を拒否。constant-time 比較で timing leak
     // 回避。
-    // Round2 #10: 旧実装は `provided = req.token.as_deref().unwrap_or("")` で
-    // `req.token = None` を空文字列と等価扱いしていたため、`expected_token = Some("")`
-    // を運用ミスで設定すると全 client が free pass で通過する欠陥があった。
+    // `req.token = None` を空文字列と等価に扱うと、`expected_token = Some("")` を
+    // 運用ミスで設定した時に全 client が free pass で通過してしまう。
     // → `req.token` が `None` の場合は明示的に mismatch 扱い、`Some(s)` の場合のみ
     // constant_time_eq で比較する。
     if let Some(expected) = expected_token {
@@ -255,7 +254,7 @@ fn do_handshake_stage(
     Ok((req, intersect))
 }
 
-/// R5-H10: `HandshakeRequest` の caps / token の長さを cap する。
+/// `HandshakeRequest` の caps / token の長さを cap する。
 ///
 /// 違反時は人間可読な reason を `Err` で返す。caller は ProtocolMalformed の
 /// error frame として client に通知してから worker を drop する。
@@ -276,7 +275,7 @@ fn validate_handshake_lengths(req: &HandshakeRequest) -> Result<(), &'static str
     Ok(())
 }
 
-/// R4-C3: handshake worker から届いた中間結果を `AcceptedClient` に整える。
+/// handshake worker から届いた中間結果を `AcceptedClient` に整える。
 ///
 /// このタイミングで main thread の `clients` 列を見て leader 判定をし、response を
 /// 送信 queue に積む (= leader 判定の snapshot を「handshake 完了時点」に揃えるため、
@@ -286,6 +285,12 @@ fn validate_handshake_lengths(req: &HandshakeRequest) -> Result<(), &'static str
 /// error も送信 queue に積むだけで、socket への書き込みは serve loop が nonblocking で行う。
 /// 拒否した接続は `Err(Some(closing))` で返し、呼び出し側が closing に入れて error を
 /// 書き終えてから close する。`Err(None)` は socket の設定に失敗した等で、そのまま close する。
+/// screen state の寸法を wire 表現にする (DR-0044 の handshake `window-size`)。
+fn screen_window_size(screen_state: &ScreenState) -> ScreenWindowSize {
+    let (rows, cols) = screen_state.size();
+    ScreenWindowSize { rows, cols }
+}
+
 fn finalize_accepted_client(
     stage: HandshakeStageOk,
     config: &DaemonConfig,
@@ -293,6 +298,7 @@ fn finalize_accepted_client(
     clients: &[ClientHandle],
     other_pending: usize,
     child_stopped: bool,
+    window_size: ScreenWindowSize,
 ) -> Result<AcceptedClient, Option<ClosingClient>> {
     let (stream, req, intersect) = stage;
 
@@ -321,13 +327,13 @@ fn finalize_accepted_client(
         handle.into_closing(Instant::now() + CLOSE_FLUSH_TIMEOUT)
     };
 
-    // CLI-Q1 裁定 (2026-07-29): `attach --exclusive` / `--detach-others` は CLI の
+    // kawaz 裁定 (2026-07-29): `attach --exclusive` / `--detach-others` は CLI の
     // parse 段で拒否するため、以下 2 つの判定に **attach client から到達する経路は無い**。
     // `detach_others` は `hyoui kill` (= terminate 時に true) が今も使うため残す。
     // `exclusive` は現状 producer が居ないが、handshake field は protocol に残っており
     // 外部 client (= hyoui-web 等) から送られうるので判定は維持する。
     //
-    // Fable review M2 (2026-06-12): `--detach-others` (= 他 client の奪取) は破壊的
+    // `--detach-others` (= 他 client の奪取) は破壊的
     // 操作なので Ro 観察者には許さない (= `Detach{Others/All}` の ensure_not_ro と
     // 同じ権限ゲートを handshake 経路にも適用)。
     if req.detach_others && matches!(req.mode, crate::protocol::Mode::Ro) {
@@ -338,11 +344,11 @@ fn finalize_accepted_client(
         ));
     }
 
-    // DR-0020 §4 / docs/issue/2026-06-12: `--exclusive` (= 自分以外の rw client が
+    // DR-0020 §4: `--exclusive` (= 自分以外の rw client が
     // 居る場合は attach を拒否)。rw client = 書き込み権を持つ client (= Mode::Rw /
     // RwNoLeader、Ro 観察者は除外)。
     //
-    // Semantics (codex review 2026-06-12): exclusive は **attach 時点のスナップショット
+    // Semantics: exclusive は **attach 時点のスナップショット
     // 判定** であり、成立後の継続的な占有保証 (= 後着 rw を弾き続ける) はしない
     // (= それは lock の領域、DR-0006 §7)。スナップショットには確立済 `clients` に
     // 加えて、同時点で観測可能な **in-flight handshake (= `other_pending`)** も含める:
@@ -350,7 +356,7 @@ fn finalize_accepted_client(
     // rw か ro か判別できず **安全側 (= 拒否) に倒す**。これにより「pending 中の rw が
     // 後から成立して exclusive が素通り」する判定漏れを防ぐ。
     //
-    // Fable review Minor2 (2026-06-12): `--detach-others` 併用時は exclusive 判定を
+    // `--detach-others` 併用時は exclusive 判定を
     // **スキップ** する (= 奪取 → 占有の順)。併用の意味は「排他的に乗っ取る」が自然
     // であり、奪取が先に立つ以上、既存 rw / pending の存在は拒否理由にならない
     // (= 奪取後は自分だけが残るので占有は自動的に成立する)。
@@ -379,6 +385,9 @@ fn finalize_accepted_client(
         leader: became_leader,
         mode: req.mode,
         child_stopped,
+        // DR-0044: 接続時点の画面寸法。以後の変化は resize.notify で届く。値は
+        // screen state の寸法で、直後に積む attach 復元 redraw と同じ grid を指す。
+        window_size: Some(window_size),
     };
     // 空の queue に積む最初の frame なので overflow しない (= 失敗は encode error だけ)。
     if !send_control(&handle, ControlMessage::HandshakeResponse(response)) {
@@ -392,7 +401,7 @@ fn finalize_accepted_client(
     })
 }
 
-/// R4-C3: pending handshake worker の状態を更新する。
+/// pending handshake worker の状態を更新する。
 ///
 /// 各 entry に対し:
 /// - `try_recv` で完了通知が来ていれば、`Ok` なら `finalize_accepted_client` →
@@ -439,6 +448,7 @@ pub(super) fn process_pending_handshakes(
                     clients,
                     other_pending,
                     state.child_stopped(),
+                    screen_window_size(screen_state),
                 ) {
                     Ok(accepted) => {
                         *next_client_id += 1;
@@ -495,7 +505,7 @@ pub(super) fn process_pending_handshakes(
                         // と同じ規律で処理する。leader が消えた場合は elevate_next_leader が
                         // 残った client (= 新 client) を昇格させる (= 奪取側が leader を取る)。
                         if want_detach_others {
-                            // codex review 2026-06-12: 奪取対象には確立済 `clients` だけで
+                            // 奪取対象には確立済 `clients` だけで
                             // なく **in-flight handshake (= pending)** も含める。entry の
                             // drop で rx が閉じ、worker 側が socket を close するため
                             // (= channel send 失敗 or buffer 内 stage の drop で stream が
@@ -572,7 +582,7 @@ pub(super) fn process_pending_handshakes(
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 // 未完了。timeout 判定だけする
                 if pending_handshakes[i].started_at.elapsed() >= HANDSHAKE_TIMEOUT {
-                    // R4-C3: 5s 経過しても完了しない = slow-loris の可能性が高い。
+                    // 5s 経過しても完了しない = slow-loris の可能性が高い。
                     // PendingHandshake を drop する (= rx を drop する)。worker は
                     // socket の read/write timeout (= 同じく HANDSHAKE_TIMEOUT) で
                     // ほぼ同時に抜けるため、deadlock せず thread は自然終了する。
@@ -625,8 +635,8 @@ pub(super) fn send_initial_attach_redraw(ch: &ClientHandle, screen_state: &Scree
 }
 
 fn attach_redraw_frame(screen_state: &ScreenState) -> Option<SharedBytes> {
-    // pristine state なら `bytes` は空 Vec (= issue 2026-05-29-bug-attach-initial-
-    // clear-on-empty-session.md の対策、`build_attach_redraw` 参照)。frame 自体は
+    // pristine state なら `bytes` は空 Vec (= 空 session への attach で外側端末の
+    // 画面を clear しない対策、`build_attach_redraw` 参照)。frame 自体は
     // 既存 client / test の「handshake 直後に必ず raw_data frame が 1 つ来る」契約を
     // 維持するため empty payload で送る。client 側は empty payload を stdout に書いても
     // 何も起きない (= 自然な no-op)、外側 shell の画面 history が clear されない。
@@ -659,14 +669,14 @@ mod tests {
         }
     }
 
-    /// R5-H10: caps が `MAX_CAPS_COUNT` 以下なら通過。
+    /// caps が `MAX_CAPS_COUNT` 以下なら通過。
     #[test]
     fn handshake_accepts_caps_at_max_count() {
         let caps: Vec<String> = (0..MAX_CAPS_COUNT).map(|i| format!("c{i}")).collect();
         validate_handshake_lengths(&req_with(caps, None)).expect("must accept");
     }
 
-    /// R5-H10: caps の要素数が `MAX_CAPS_COUNT` を超えると reject。
+    /// caps の要素数が `MAX_CAPS_COUNT` を超えると reject。
     #[test]
     fn handshake_rejects_too_many_caps() {
         let caps: Vec<String> = (0..=MAX_CAPS_COUNT).map(|i| format!("c{i}")).collect();
@@ -675,7 +685,7 @@ mod tests {
         assert!(err.contains("MAX_CAPS_COUNT"), "reason was: {err}");
     }
 
-    /// R5-H10: cap 1 個の byte 長が `MAX_CAP_LEN` を超えると reject。
+    /// cap 1 個の byte 長が `MAX_CAP_LEN` を超えると reject。
     #[test]
     fn handshake_rejects_long_cap_string() {
         let long_cap = "x".repeat(MAX_CAP_LEN + 1);
@@ -684,14 +694,14 @@ mod tests {
         assert!(err.contains("MAX_CAP_LEN"), "reason was: {err}");
     }
 
-    /// R5-H10: token が `MAX_TOKEN_LEN` 以下なら通過。
+    /// token が `MAX_TOKEN_LEN` 以下なら通過。
     #[test]
     fn handshake_accepts_token_at_max_len() {
         let tok = "a".repeat(MAX_TOKEN_LEN);
         validate_handshake_lengths(&req_with(Vec::new(), Some(tok))).expect("must accept");
     }
 
-    /// R5-H10: token の byte 長が `MAX_TOKEN_LEN` を超えると reject。
+    /// token の byte 長が `MAX_TOKEN_LEN` を超えると reject。
     #[test]
     fn handshake_rejects_long_token() {
         let long_tok = "a".repeat(MAX_TOKEN_LEN + 1);
@@ -700,13 +710,13 @@ mod tests {
         assert!(err.contains("MAX_TOKEN_LEN"), "reason was: {err}");
     }
 
-    /// R5-H10: token = None は token 長検査をスキップ (= 通過)。
+    /// token = None は token 長検査をスキップ (= 通過)。
     #[test]
     fn handshake_accepts_no_token() {
         validate_handshake_lengths(&req_with(Vec::new(), None)).expect("must accept");
     }
 
-    // ===== DR-0020 §4 / codex review 2026-06-12: pending handshake との race =====
+    // ===== DR-0020 §4: pending handshake との race =====
 
     /// 完了済 stage を内包した `PendingHandshake` を組み立てる test helper。
     ///
@@ -798,7 +808,15 @@ mod tests {
             std::path::PathBuf::from("/tmp/t.sock"),
             vec!["cmd".into()],
         );
-        let Ok(accepted) = finalize_accepted_client(stage, &config, 1, &[], 0, true) else {
+        let Ok(accepted) = finalize_accepted_client(
+            stage,
+            &config,
+            1,
+            &[],
+            0,
+            true,
+            ScreenWindowSize { rows: 24, cols: 80 },
+        ) else {
             panic!("finalize stopped handshake");
         };
         // response は送信 queue に積まれる (DR-0037 段階 4)。serve loop の代わりに書き出す。
@@ -817,7 +835,66 @@ mod tests {
         drop(accepted);
     }
 
-    /// codex review #1 regression: `--exclusive` の占有判定は確立済 `clients` だけで
+    /// DR-0044: handshake.response は接続時点の画面寸法 (`window-size`) を載せる。値は
+    /// daemon の screen state の寸法 (= daemon が PTY に最後に設定した寸法) で、直後に
+    /// 積む attach 復元 redraw と同じ grid を指す。leader でない client (ここでは ro) が
+    /// 自分の grid を最初から PTY に合わせるための値なので、mode に関わらず載る。
+    /// 既定の 80x24 と区別できる寸法 (101x33) の screen state で配線を確かめる。
+    #[test]
+    fn handshake_response_reports_screen_window_size() {
+        let request = HandshakeRequest {
+            caps: Vec::new(),
+            mode: Mode::Ro,
+            exclusive: false,
+            detach_others: false,
+            token: None,
+        };
+        let (pending, mut peer) = make_completed_pending(request);
+        let mut pending = vec![pending];
+        let mut clients = Vec::new();
+        let config = DaemonConfig::new(
+            "t",
+            std::path::PathBuf::from("/tmp/t.sock"),
+            vec!["cmd".into()],
+        );
+        let mut next_client_id = 1u64;
+        let mut state = SessionState::default();
+        let mut daemon_state = DaemonState::default();
+        let mut overflow_ids = Vec::new();
+        let screen_state = ScreenState::new(33, 101, 100);
+        let mut pending_redraws = Vec::new();
+        let mut closing = Vec::new();
+        process_pending_handshakes(
+            &mut pending,
+            &config,
+            &mut next_client_id,
+            &mut clients,
+            &mut state,
+            &mut daemon_state,
+            &mut overflow_ids,
+            &screen_state,
+            &mut pending_redraws,
+            &mut closing,
+        );
+        assert_eq!(clients.len(), 1, "handshake must complete");
+        assert_eq!(
+            clients[0].flush_send(),
+            super::super::broadcast::WriteProgress::Drained
+        );
+        let frame = Frame::decode_from(&mut peer).expect("decode handshake response frame");
+        match ControlMessage::decode_from(frame.body.as_slice()).expect("decode") {
+            ControlMessage::HandshakeResponse(response) => assert_eq!(
+                response.window_size,
+                Some(ScreenWindowSize {
+                    rows: 33,
+                    cols: 101
+                })
+            ),
+            other => panic!("expected handshake.response, got {other:?}"),
+        }
+    }
+
+    /// regression: `--exclusive` の占有判定は確立済 `clients` だけで
     /// なく **同一周回で観測可能な in-flight handshake (= pending)** も含めて原子的に
     /// 行う。pending は mode 未確定のため安全側 (= 拒否) に倒す。
     /// (semantics: exclusive = attach 時点のスナップショット判定。成立後の継続的な
@@ -862,7 +939,7 @@ mod tests {
         assert!(pending.is_empty());
     }
 
-    /// codex review #2 regression: `--detach-others` の奪取対象は確立済 client だけで
+    /// regression: `--detach-others` の奪取対象は確立済 client だけで
     /// なく in-flight handshake (= pending) も含む。成立しかけの接続が奪取をすり抜けて
     /// 生き残らない。
     #[test]
@@ -895,7 +972,7 @@ mod tests {
             .expect("client handle")
     }
 
-    /// Fable review M2 regression: Ro 観察者の `--detach-others` は handshake 段で
+    /// regression: Ro 観察者の `--detach-others` は handshake 段で
     /// 拒否され、既存 client は drop されない。
     #[test]
     fn detach_others_denied_for_ro_client() {
@@ -920,7 +997,7 @@ mod tests {
         assert!(pending.is_empty(), "拒否された handshake は drop で完了");
     }
 
-    /// Fable review Minor2 regression: `--exclusive --detach-others` 併用 =
+    /// regression: `--exclusive --detach-others` 併用 =
     /// 「排他的に乗っ取る」(= 奪取 → 占有の順)。既存 rw client が居ても exclusive
     /// 判定で拒否されず、奪取が成立して既存 client が drop される。
     #[test]

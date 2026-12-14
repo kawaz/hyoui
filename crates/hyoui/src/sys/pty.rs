@@ -184,6 +184,15 @@ impl Pty {
         raw::ioctl_set_winsize(self.master_fd(), cols, rows)
     }
 
+    /// Read the current window size `(cols, rows)` via `TIOCGWINSZ` on the master.
+    ///
+    /// The kernel keeps the size on the PTY, so this is the size the child sees
+    /// (including a size the child set on the slave itself).
+    pub fn window_size(&self) -> Result<(u16, u16)> {
+        let ws = raw::ioctl_get_winsize(self.master_fd())?;
+        Ok((ws.ws_col, ws.ws_row))
+    }
+
     /// DR-0028 Phase 1: 既存 PTY master fd (= self-exec 前の親から継承した fd) から
     /// `Pty` を組み立てる。slave は既に子 process が保持しているので `None`。
     pub fn from_master_fd(master: std::os::fd::OwnedFd) -> Self {
@@ -233,37 +242,42 @@ mod tests {
 
     #[test]
     fn open_returns_valid_handle() {
-        // mirrors ffi_wbtest.mbt: "pty_open: returns valid handle"
         let pty = Pty::open(80, 24).expect("open");
         assert!(pty.master_fd().as_raw_fd() >= 0);
     }
 
     #[test]
     fn master_fd_is_valid() {
-        // mirrors ffi_wbtest.mbt: "pty_master_fd: returns valid fd"
         let pty = Pty::open(80, 24).expect("open");
         assert!(pty.master_fd().as_raw_fd() >= 0);
     }
 
     #[test]
     fn drop_succeeds() {
-        // mirrors ffi_wbtest.mbt: "pty_close: succeeds"
         let pty = Pty::open(80, 24).expect("open");
         drop(pty);
     }
 
     #[test]
     fn spawn_with_empty_argv_errors() {
-        // mirrors ffi_wbtest.mbt: "pty_spawnv: empty argv returns None"
         let err = Pty::spawn(&[], 80, 24, None).expect_err("expected Invalid");
         assert!(matches!(err, Error::Invalid(_)));
     }
 
     #[test]
     fn resize_succeeds() {
-        // mirrors ffi_wbtest.mbt: "pty_resize: succeeds on valid handle"
         let pty = Pty::open(80, 24).expect("open");
         pty.resize(120, 40).expect("resize");
+    }
+
+    /// `window_size` は master への TIOCGWINSZ で、直前に設定した寸法をそのまま返す。
+    /// upgrade の復帰はこれで実寸を得て screen state を作る (DR-0028 §3)。
+    #[test]
+    fn window_size_reads_back_the_size_set_on_the_master() {
+        let pty = Pty::open(80, 24).expect("open");
+        assert_eq!(pty.window_size().expect("window_size"), (80, 24));
+        pty.resize(120, 40).expect("resize");
+        assert_eq!(pty.window_size().expect("window_size"), (120, 40));
     }
 
     /// bug fix 2026-06-11: `cwd = Some(dir)` を渡すと子が exec 前に chdir し、

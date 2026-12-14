@@ -87,7 +87,7 @@ fn detach_all_drops_every_client_but_daemon_survives() {
         "detach all は成功すべき。stderr={:?}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // Fable Minor3: 成功報告に drop 件数が出る (= leader + 2nd + detach CLI 自身 = 3)。
+    // 成功報告に drop 件数が出る (= leader + 2nd + detach CLI 自身 = 3)。
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         stdout.contains("3 client(s) detached"),
@@ -134,7 +134,7 @@ fn detach_all_drops_every_client_but_daemon_survives() {
         .status();
 }
 
-/// DR-0020 §5 / Fable M4: attach 成立時の発見性ヒントが stderr (= PTY) に出る。
+/// DR-0020 §5: attach 成立時の発見性ヒントが stderr (= PTY) に出る。
 /// 出力は raw mode 前 (= 外側端末の scrollback に残る位置)。文言は Ctrl+Z ガードの
 /// 有効時 default (DR-0029 §2) を反映する。
 #[test]

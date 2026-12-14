@@ -18,7 +18,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS のランナーは公開リポ (kawaz/hyoui) でだけ回す。private のリポでは
+        # macOS の単価が Linux の約 10 倍になるので、そこでは Linux だけにして、
+        # macOS の test は push 前の手元の `just test` で代える。式が偽に倒れた時は
+        # Linux だけになる向きに書いてある。
+        os: ${{ fromJSON(github.repository == 'kawaz/hyoui' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
         rust: [stable]
     steps:
       - uses: actions/checkout@v5
@@ -61,7 +65,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # test job と同じ条件 (macOS は公開リポでだけ)。
+        os: ${{ fromJSON(github.repository == 'kawaz/hyoui' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@master
@@ -78,21 +83,21 @@ jobs:
         run: cargo test --workspace -- --ignored
 
   msrv:
-    name: MSRV check (rust-version = 1.88)
+    name: MSRV check (rust-version = 1.89)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.88"
+          toolchain: "1.89"
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ubuntu-latest-1.88
+          shared-key: ubuntu-latest-1.89
       - name: cargo check on MSRV
         run: cargo check --workspace
 
   js:
-    name: assets の JS test (DR-0036 W2-5 の 7 性質)
+    name: assets の JS test (DR-0036 決定 5、複数タブの token refresh の 7 性質)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

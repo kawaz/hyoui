@@ -29,8 +29,7 @@ pub fn is_tty(fd: BorrowedFd<'_>) -> bool {
 /// 0 行 0 列だ」ではなく「サイズが設定されていない = 取れなかった」の意味なので、
 /// 非 tty と同じ `None` に倒す。呼び出し側 (= `run` の初期サイズ解決 / attach の
 /// SIGWINCH 追従) は `None` を daemon default (80x24) / 送信スキップとして扱うため、
-/// これだけで 0 が下流 (vt100 grid) に流れる経路が閉じる (issue 2026-06-11 /
-/// 2026-07-30 の panic)。
+/// これだけで 0 が下流 (vt100 grid) に流れて panic する経路が閉じる。
 pub fn tty_size(fd: BorrowedFd<'_>) -> Result<Option<WinSize>> {
     if !is_tty(fd) {
         return Ok(None);
@@ -124,7 +123,7 @@ pub fn enter_raw(fd: OwnedFd) -> Result<TtyGuard> {
     let saved = termios::tcgetattr(fd.as_fd()).map_err(Error::from)?;
     let mut raw_t = saved.clone();
     termios::cfmakeraw(&mut raw_t);
-    // R5-M9: `cfmakeraw` clears `IUTF8`. Re-enable it on platforms that have
+    // `cfmakeraw` clears `IUTF8`. Re-enable it on platforms that have
     // it (Linux/Android, Apple) so multi-byte UTF-8 input (Japanese etc.)
     // is erased a full code point at a time on Backspace, instead of one
     // byte at a time which corrupts the display.
@@ -137,7 +136,7 @@ pub fn enter_raw(fd: OwnedFd) -> Result<TtyGuard> {
     {
         raw_t.input_flags |= termios::InputFlags::IUTF8;
     }
-    // M4 root cause (Fable review 2026-06-12): raw 切替は **TCSANOW** で行う。
+    // raw 切替は **TCSANOW** で行う。
     // TCSAFLUSH は (a) 未読の入力 queue を破棄し、(b) 出力 queue の drain を待つ。
     // (a) により attach 起動シーケンスの「接続確立 〜 raw 切替」の cooked 窓に
     // 届いた入力 (= 自動化が leader 確認直後に打つ detach key 等) が破棄され、
@@ -170,28 +169,24 @@ mod tests {
 
     #[test]
     fn is_tty_on_closed_fd_is_false() {
-        // mirrors ffi_wbtest.mbt: "tty_is_tty: invalid fd returns false"
         assert!(!is_tty(closed_fd_borrow()));
     }
 
     #[test]
     fn is_tty_on_stdin_does_not_crash() {
-        // mirrors ffi_wbtest.mbt: "tty_is_tty: does not crash on stdin"
         let stdin = std::io::stdin();
         let _ = is_tty(stdin.as_fd());
     }
 
     #[test]
     fn enter_raw_and_restore_on_pty_master() {
-        // mirrors ffi_wbtest.mbt:
-        // "tty_set_raw and tty_restore: works on pty master fd"
         let pty = crate::sys::pty::Pty::open(80, 24).expect("open pty");
         let master = pty.into_master();
         let guard = enter_raw(master).expect("enter raw");
         drop(guard); // restore on drop
     }
 
-    /// M4 root cause regression (Fable review 2026-06-12): attach 起動シーケンスの
+    /// regression: attach 起動シーケンスの
     /// 「接続確立 〜 raw 切替」の cooked 窓に届いた入力 (= 自動化が打つ detach key
     /// 等) が raw 切替で破棄されてはならない。
     ///
@@ -258,7 +253,7 @@ mod tests {
         );
     }
 
-    /// issue 2026-06-11 / 2026-07-30: `TIOCSWINSZ` されていない PTY は 0x0 を
+    /// `TIOCSWINSZ` されていない PTY は 0x0 を
     /// 報告する。これは「サイズが取れなかった」であって「0 行 0 列の端末」ではない
     /// ので `None` を返す (= 呼び出し側が daemon default 80x24 に倒せる)。
     #[test]
@@ -278,14 +273,12 @@ mod tests {
 
     #[test]
     fn tty_size_on_closed_fd_returns_none() {
-        // mirrors ffi_wbtest.mbt: "tty_size: invalid fd returns None"
         let s = tty_size(closed_fd_borrow()).expect("ok");
         assert!(s.is_none(), "expected None for closed fd, got {s:?}");
     }
 
     #[test]
     fn tty_size_on_stdin_does_not_panic() {
-        // mirrors ffi_wbtest.mbt: "tty_size: returns None or valid size"
         let stdin = std::io::stdin();
         match tty_size(stdin.as_fd()).expect("ok") {
             None => {}
@@ -299,7 +292,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
     #[test]
     fn enter_raw_sets_iutf8_on_supported_platforms() {
-        // R5-M9: cfmakeraw drops IUTF8; enter_raw must re-set it so multi-byte
+        // cfmakeraw drops IUTF8; enter_raw must re-set it so multi-byte
         // input is erased a whole code point at a time. We verify by reading
         // back termios from the master while the guard is active.
         let pty = crate::sys::pty::Pty::open(80, 24).expect("open pty");
@@ -348,8 +341,7 @@ mod tests {
 
     #[test]
     fn enter_raw_invalid_fd_errors() {
-        // mirrors ffi_wbtest.mbt: "tty_save: invalid fd returns None"
-        // We model it as: tcgetattr on a non-tty fd fails with ENOTTY.
+        // tcgetattr on a non-tty fd fails with ENOTTY.
         let (rd, _wr) = nix::unistd::pipe().expect("pipe");
         let err = enter_raw(rd).expect_err("expected ENOTTY");
         if let Error::Errno(e) = err {

@@ -157,7 +157,7 @@ fn child_does_not_inherit_hyoui_own_sigpipe_ignore() {
 }
 
 /// 呼び出し元が SIGCHLD を無視していても、子は SIGCHLD が既定で始まり、自分の子を `waitpid`
-/// で回収して exit code を得られる (SIG-Q2)。
+/// で回収して exit code を得られる。
 #[test]
 fn child_resets_sigchld_ignored_by_the_caller() {
     let cell = Cell::new("chld");
