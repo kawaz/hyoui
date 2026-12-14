@@ -1,0 +1,817 @@
+/* HackGen Console NF (SIL OFL 1.1)。半角:全角=1:2、Nerd Font + 日本語入り。
+   罫線・半ブロック・Powerline のメトリクス安定が狙い (= host font 依存を消す)。
+   詳細は assets/vendor/README.md / assets/vendor/fonts/LICENSE.md。
+
+   unicode-range で 1657 個のコードポイントを HackGen の適用範囲から外し、
+   fallback フォント (macOS では Menlo) に描かせている。対象は「HackGen が
+   全角 advance (1080/1024em) で描く ∧ xterm.js の unicode11 が幅 1 と数える」
+   文字 (⚠ U+26A0 / ★ U+2605 / ① U+2460 / ✓ U+2713 等)。これらは 1 セルしか
+   割り当てられないのに 2 セル分のグリフで描かれるため、隣の文字と重なる。
+
+   Design rationale: 幅の意味論を変えて解決しない。daemon の vt100・TUI アプリ
+   本体・xterm.js の三者はこれらを幅 1 として一致しており (実測で確認)、web だけ
+   幅 2 にすると screen state 正本からの乖離と行内の桁ずれを生む (DR-0013 /
+   DR-0005)。原因はグリフの寸法なので、フォント層で解く。
+
+   環境依存の限界: fallback 先が narrow グリフを持つ前提に立っている。実測で
+   Menlo は対象記号をすべて 1.00 セル幅で描くが、Linux ブラウザの既定 fallback に
+   なりがちな DejaVu Sans Mono は 2.25 セル幅で、この対策は効かない。tailnet 内で
+   macOS / iOS から閲覧する主用途に合わせた割り切り。クロスプラットフォーム対応は
+   docs/issue/2026-07-29-request-web-narrow-symbol-fallback-font.md を参照。
+
+   PUA (U+E000-F8FF ほか) は除外していない。Nerd Font のアイコングリフは HackGen
+   側で半角 advance (540) で描かれており重ならないうえ、fallback フォントは
+   これらのグリフを持たないため除外すると tofu 化する。
+
+   再生成 (フォント差し替え時): fonttools で両ウェイトの hmtx から
+   advance == 1080 の cmap エントリを集め (Regular/Bold の和集合)、その各
+   コードポイントを xterm.js の UnicodeService.wcwidth('11') に通して 1 の
+   ものだけを残す。その補集合をここに書く。
+     from fontTools.ttLib import TTFont
+     f = TTFont(".../HackGenConsoleNF-Regular.woff2")
+     hmtx, cmap = f["hmtx"], f.getBestCmap()
+     [cp for cp, n in cmap.items() if hmtx[n][0] == 1080]
+   フォント版数: assets/vendor/fonts/ の woff2 (unitsPerEm=1024、advance は
+   540=半角 / 1080=全角 の 2 値のみ)。 */
+@font-face {
+  font-family: 'HackGen Console NF';
+  src: url('vendor/fonts/HackGenConsoleNF-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+  unicode-range:
+    U+0-17F, U+192, U+1A0-1A1, U+1A4, U+1AF-1B0, U+1C4-1C7, U+1CA-1CB, U+1E6-1E7, U+1F1-1F3, U+1F6,
+    U+1FE-1FF, U+218-21B, U+2A5, U+2C6-2C7, U+2D8-2DD, U+300-36F, U+378-379, U+37F-386, U+388-3CE,
+    U+3E2-3EF, U+3F4, U+3F6, U+400-45F, U+462-46D, U+472-473, U+478-479, U+482-489, U+490-49B,
+    U+4A2-4A6, U+4A8-4B3, U+4BA-4BB, U+4C0-4C4, U+4C7-4C8, U+4CB-4CC, U+4CF-4F9, U+508, U+50A,
+    U+510-511, U+514-5BD, U+5BF, U+5C1-5C2, U+5C4-5CF, U+5EB-5EF, U+5F5-1CFF, U+1D02-1D03,
+    U+1D08-1D09, U+1D11-1D14, U+1D16-1D17, U+1D1C-1D1F, U+1D24-1D25, U+1D2C-1D2F, U+1D31-1D34,
+    U+1D36-1D37, U+1D3B-1D3F, U+1D41-1D47, U+1D4B-1D4F, U+1D51-1D56, U+1D58-1D59, U+1D5C, U+1D5F,
+    U+1D62-1D7A, U+1D7C-1D90, U+1D92-1D9B, U+1D9D, U+1D9F, U+1DA1-1DA5, U+1DA7, U+1DA9-1DAA,
+    U+1DAC-1DAF, U+1DB1-1DBA, U+1DBC-1DBE, U+1DC0-1DFF, U+1E80-1E85, U+1EBC-1EBD, U+1EF2-1EF3,
+    U+1EF8-1EF9, U+1F16-1F17, U+1F1E-1F1F, U+1F46-1F47, U+1F4E-1F4F, U+1F58, U+1F5A, U+1F5C,
+    U+1F5E, U+1F7E-1F7F, U+1FB5, U+1FC5, U+1FD4-1FD5, U+1FDC, U+1FF0-1FF1, U+1FF5, U+1FFF-203A,
+    U+203C-203F, U+2041, U+2044-2049, U+204B-204E, U+2053-20FF, U+2101, U+2104, U+2106-2108,
+    U+210B-210C, U+210E, U+2110, U+2112, U+2114, U+2116, U+211B, U+211F, U+2122-2123, U+2125-2126,
+    U+2128, U+212C-212D, U+212F-2131, U+2133-2134, U+2139, U+213C-2140, U+2145-214A, U+214C-214D,
+    U+214F-215F, U+2180-2182, U+2186-21E9, U+21EB-2215, U+2217-2224, U+2227-222D, U+2230,
+    U+2234-2269, U+226C-22A4, U+22A6-22BA, U+22BE, U+22C2-22ED, U+22EF-22FF, U+2301, U+2303-2304,
+    U+2308-2311, U+2313-2317, U+2319-2324, U+2326-23AF, U+23B2-23BD, U+23CD, U+23D0-23D9,
+    U+23DC-23FF, U+2427-245F, U+2500-25FF, U+2604, U+2607-2608, U+260A-260D, U+2613-2615,
+    U+2618-261B, U+2620-262E, U+2630-2639, U+263D-263F, U+2643-265F, U+2665, U+266A, U+2670-2671,
+    U+267E-269F, U+26A1, U+26A7, U+26AA-26AC, U+26AE-26B8, U+26BA-2701, U+2703-2712, U+2719,
+    U+271E-273C, U+273E, U+2741-2775, U+2794-2933, U+2936-29BE, U+29C0-2A02, U+2A07-2A08,
+    U+2A0A-2A0C, U+2A10-2A15, U+2A17-2C70, U+2C72-2C7A, U+2C7C-2E16, U+2E18-2E27, U+2E2A-303E,
+    U+3040-3247, U+3250-A730, U+A732-A789, U+A78B-FAFF, U+FB07-1D537, U+1D53A, U+1D53F, U+1D545,
+    U+1D547-1D549, U+1D54B-1D55B, U+1D55D-1D714, U+1D716-1D7D7, U+1D7DA-1D7F5, U+1D7F7-1F0FF,
+    U+1F10B-1F10F, U+1F12F, U+1F16C-1F16F, U+1F18E, U+1F191-10FFFF;
+}
+@font-face {
+  font-family: 'HackGen Console NF';
+  src: url('vendor/fonts/HackGenConsoleNF-Bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: block;
+  unicode-range:
+    U+0-17F, U+192, U+1A0-1A1, U+1A4, U+1AF-1B0, U+1C4-1C7, U+1CA-1CB, U+1E6-1E7, U+1F1-1F3, U+1F6,
+    U+1FE-1FF, U+218-21B, U+2A5, U+2C6-2C7, U+2D8-2DD, U+300-36F, U+378-379, U+37F-386, U+388-3CE,
+    U+3E2-3EF, U+3F4, U+3F6, U+400-45F, U+462-46D, U+472-473, U+478-479, U+482-489, U+490-49B,
+    U+4A2-4A6, U+4A8-4B3, U+4BA-4BB, U+4C0-4C4, U+4C7-4C8, U+4CB-4CC, U+4CF-4F9, U+508, U+50A,
+    U+510-511, U+514-5BD, U+5BF, U+5C1-5C2, U+5C4-5CF, U+5EB-5EF, U+5F5-1CFF, U+1D02-1D03,
+    U+1D08-1D09, U+1D11-1D14, U+1D16-1D17, U+1D1C-1D1F, U+1D24-1D25, U+1D2C-1D2F, U+1D31-1D34,
+    U+1D36-1D37, U+1D3B-1D3F, U+1D41-1D47, U+1D4B-1D4F, U+1D51-1D56, U+1D58-1D59, U+1D5C, U+1D5F,
+    U+1D62-1D7A, U+1D7C-1D90, U+1D92-1D9B, U+1D9D, U+1D9F, U+1DA1-1DA5, U+1DA7, U+1DA9-1DAA,
+    U+1DAC-1DAF, U+1DB1-1DBA, U+1DBC-1DBE, U+1DC0-1DFF, U+1E80-1E85, U+1EBC-1EBD, U+1EF2-1EF3,
+    U+1EF8-1EF9, U+1F16-1F17, U+1F1E-1F1F, U+1F46-1F47, U+1F4E-1F4F, U+1F58, U+1F5A, U+1F5C,
+    U+1F5E, U+1F7E-1F7F, U+1FB5, U+1FC5, U+1FD4-1FD5, U+1FDC, U+1FF0-1FF1, U+1FF5, U+1FFF-203A,
+    U+203C-203F, U+2041, U+2044-2049, U+204B-204E, U+2053-20FF, U+2101, U+2104, U+2106-2108,
+    U+210B-210C, U+210E, U+2110, U+2112, U+2114, U+2116, U+211B, U+211F, U+2122-2123, U+2125-2126,
+    U+2128, U+212C-212D, U+212F-2131, U+2133-2134, U+2139, U+213C-2140, U+2145-214A, U+214C-214D,
+    U+214F-215F, U+2180-2182, U+2186-21E9, U+21EB-2215, U+2217-2224, U+2227-222D, U+2230,
+    U+2234-2269, U+226C-22A4, U+22A6-22BA, U+22BE, U+22C2-22ED, U+22EF-22FF, U+2301, U+2303-2304,
+    U+2308-2311, U+2313-2317, U+2319-2324, U+2326-23AF, U+23B2-23BD, U+23CD, U+23D0-23D9,
+    U+23DC-23FF, U+2427-245F, U+2500-25FF, U+2604, U+2607-2608, U+260A-260D, U+2613-2615,
+    U+2618-261B, U+2620-262E, U+2630-2639, U+263D-263F, U+2643-265F, U+2665, U+266A, U+2670-2671,
+    U+267E-269F, U+26A1, U+26A7, U+26AA-26AC, U+26AE-26B8, U+26BA-2701, U+2703-2712, U+2719,
+    U+271E-273C, U+273E, U+2741-2775, U+2794-2933, U+2936-29BE, U+29C0-2A02, U+2A07-2A08,
+    U+2A0A-2A0C, U+2A10-2A15, U+2A17-2C70, U+2C72-2C7A, U+2C7C-2E16, U+2E18-2E27, U+2E2A-303E,
+    U+3040-3247, U+3250-A730, U+A732-A789, U+A78B-FAFF, U+FB07-1D537, U+1D53A, U+1D53F, U+1D545,
+    U+1D547-1D549, U+1D54B-1D55B, U+1D55D-1D714, U+1D716-1D7D7, U+1D7DA-1D7F5, U+1D7F7-1F0FF,
+    U+1F10B-1F10F, U+1F12F, U+1F16C-1F16F, U+1F18E, U+1F191-10FFFF;
+}
+
+:root {
+  color-scheme: light dark;
+  --fg: #222;
+  --bg: #fafafa;
+  --muted: #666;
+  --border: #ddd;
+  --accent: #0057b7;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #e0e0e0;
+    --bg: #181818;
+    --muted: #999;
+    --border: #333;
+    --accent: #6db4ff;
+  }
+}
+body {
+  font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--fg);
+  background: var(--bg);
+  margin: 0;
+  padding: 1rem;
+}
+header h1 {
+  margin: 0 0 0.25rem 0;
+  font-size: 1.2rem;
+}
+header h1 a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.meta {
+  color: var(--muted);
+  font-size: 0.85rem;
+  margin: 0.25rem 0 1rem 0;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+.meta .sep { margin: 0 0.2rem; }
+/* 幅が変動する status text は行末に置く前提 (index.html/session.html) で、
+   等幅数字 + min-width で更新のたびのちらつきを抑える。 */
+.status-text {
+  font-variant-numeric: tabular-nums;
+  min-width: 22ch;
+  display: inline-block;
+}
+/* 固定位置の丸ボタン (reload)。PWA (standalone) でアドレスバーが無い時の全ページリロード。
+   通常の in-page refresh (screen 更新) と紛らわしくないよう ↻ アイコンを使い、
+   `refresh` button は「screen を再取得」と役割分担。 */
+.reload-btn {
+  padding: 0.15rem 0.5rem;
+  font-size: 1rem;
+  line-height: 1;
+}
+button {
+  font: inherit;
+  padding: 0.15rem 0.6rem;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg);
+  border-radius: 3px;
+  cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.9rem;
+}
+th, td {
+  border-bottom: 1px solid var(--border);
+  padding: 0.35rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+th {
+  font-weight: 600;
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+/* ソート可能ヘッダ。矢印は常に領域を確保し、クリックでの列幅の揺れを防ぐ。 */
+th[data-sort] {
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+th[data-sort]:hover { color: var(--fg); }
+th[data-sort]::after {
+  content: "↕";
+  margin-left: 0.35em;
+  opacity: 0.3;
+}
+th[data-sort].sorted { color: var(--accent); }
+th[data-sort][data-dir="asc"]::after { content: "▲"; opacity: 1; }
+th[data-sort][data-dir="desc"]::after { content: "▼"; opacity: 1; }
+tr.row-stale td { color: var(--muted); }
+td.argv code, td.cwd {
+  font-family: "HackGen Console NF", Menlo, "DejaVu Sans Mono", Consolas, monospace;
+  font-size: 0.82rem;
+}
+td.cwd { color: var(--muted); }
+a { color: var(--accent); }
+.empty {
+  padding: 2rem;
+  text-align: center;
+  color: var(--muted);
+}
+
+/* session page */
+.session-page main { display: flex; flex-direction: column; gap: 0.5rem; }
+
+/* embed=1 view (= ccmsg webui Terminal タブ等の iframe 埋め込み)。
+   header / debug panel / #sendStatus を隠し、terminal + banner + input のみを
+   viewport にフィットさせる。iframe 側で幅 / 高さが決まるので 100% 系で埋める。
+   frame-ancestors 制限は付けない (= tailnet 前提、DR-0027 §serve)。 */
+body.embed { padding: 0; }
+body.embed > header,
+body.embed #debugPanel { display: none; }
+body.embed main {
+  height: 100vh;
+  padding: 0.4rem;
+  box-sizing: border-box;
+  gap: 0.4rem;
+}
+body.embed #term {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: auto;
+}
+body.embed #term .xterm,
+body.embed #term .xterm-viewport,
+body.embed #term .xterm-screen {
+  width: 100% !important;
+  height: 100% !important;
+}
+/* 旧 #inputForm ルールはフローティング化に伴い廃止。#inputFab / .input-panel は
+   fixed 位置なので main flow に居ない (= embed でも共通に使える)。 */
+#term {
+  position: relative;
+  border: 1px solid var(--border);
+  padding: 4px;
+  background: #111;
+  border-radius: 3px;
+  /* fit-addon が viewport 幅から cols/rows を計算するため、コンテナは横幅を
+     広く取る (= fit-content にすると xterm.js の初期サイズに引きずられて縮む)。
+     高さは xterm.js が rows*cell-height に自動追従する。 */
+  width: 100%;
+  box-sizing: border-box;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+#inputForm {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+/* 特殊キーパッド (iPad ソフトキーボードで打てない矢印 / Tab / Esc 等)。
+   1 行に収まるよう button は小さく (padding tight + font 少し小さめ)、
+   embed でも同じ 1 行 layout。折り返しは許容。 */
+.keypad {
+  display: flex;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.keypad button {
+  padding: 0.15rem 0.5rem;
+  font-size: 0.85rem;
+  min-width: 2.2rem;
+  line-height: 1.2;
+}
+/* 契約世代の不一致を知らせる帯 (DR-0035 決定 5)。画面端に出し、embed でも
+   消さない (= 帯が出ている画面は制御操作が通らないため、理由が見えている必要がある)。 */
+.protocol-banner {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.4rem 0.6rem;
+  border-bottom: 1px solid #c92a2a;
+  background: rgba(201, 42, 42, 0.16);
+  color: var(--fg);
+  font-size: 0.9rem;
+}
+.protocol-banner button {
+  margin-left: auto;
+  border-color: #c92a2a;
+}
+.stopped-banner {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid #b8860b;
+  background: rgba(184, 134, 11, 0.12);
+  color: var(--fg);
+  border-radius: 3px;
+  font-size: 0.9rem;
+}
+/* `hidden` 属性を確実に効かせるための override。`.stopped-banner { display: flex }`
+   の author CSS は UA `[hidden] { display: none }` (attribute selector 単体) より
+   cascade origin で勝つため、HTML の `hidden` 属性が初期描画で無視され banner が
+   一瞬映る過渡が発生していた (kawaz playwright 観測 2026-07-21)。同じ author 側で
+   `.stopped-banner[hidden]` = (0,2,0) を用意して `.stopped-banner` = (0,1,0) より
+   確実に勝たせる。 */
+.stopped-banner[hidden] {
+  display: none;
+}
+.stopped-banner button {
+  margin-left: auto;
+  border-color: #b8860b;
+}
+.badge {
+  display: inline-block;
+  padding: 0.05rem 0.4rem;
+  border-radius: 3px;
+  font-size: 0.78rem;
+  border: 1px solid var(--border);
+}
+.badge-stopped {
+  color: #b8860b;
+  border-color: #b8860b;
+  background: rgba(184, 134, 11, 0.12);
+}
+.badge-live {
+  color: #2f9e44;
+  border-color: #2f9e44;
+  background: rgba(47, 158, 68, 0.12);
+}
+.muted { color: var(--muted); }
+td.uptime, td.suspend { white-space: nowrap; font-size: 0.82rem; color: var(--muted); }
+/* argv / cwd は末尾側 (= サブコマンド / プロジェクト名) が情報価値を持つので
+   省略せず折り返す。幅は 40ch で頭打ちにして他カラムを押し出さない。 */
+td.argv, td.cwd {
+  max-width: 40ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#inputText {
+  font-family: "HackGen Console NF", Menlo, "DejaVu Sans Mono", Consolas, monospace;
+  font-size: 0.95rem;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--fg);
+  border-radius: 4px;
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 3.2em;
+}
+
+/* ---------------- Floating input FAB + panel (DR-0027 Phase3 続) ---------------- */
+/* fab: fixed 位置。default 右下、drag&drop で移動 (JS 側で translate3d)。
+   タッチ 44x44 min、iPad で操作しやすい大きさ。ダーク調で terminal を邪魔しない。 */
+#inputFab {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  width: 3.2rem;
+  height: 3.2rem;
+  border-radius: 50%;
+  /* JS が bg query param を受けた時のみ --fab-bg / --fab-border / --fab-hover-bg を
+     setProperty する (未指定時は var() の fallback で既定値)。
+     border/hover は bg の派生: border=color-mix(oklch, bg 70%, white) で bg より
+     明度を上げた輪郭、hover=color-mix(oklch, bg 85%, white) で bg の少し明るい色 (r56)。 */
+  border: 1px solid var(--fab-border, rgba(255, 255, 255, 0.2));
+  background: var(--fab-bg, rgba(30, 30, 30, 0.92));
+  color: #e0e0e0;
+  /* 絵文字グリフを circle にほぼフィットさせる (PC のテキストスタイル描画で
+     小さく見える問題への対策。VS16 付き絵文字 + 大きめ font-size)。 */
+  font-size: 2.1rem;
+  line-height: 1;
+  cursor: grab;
+  z-index: 1000;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.5);
+  touch-action: none; /* pointer 経由の drag を優先 (scroll に取られない) */
+  user-select: none;
+  -webkit-user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#inputFab:hover { background: var(--fab-hover-bg, rgba(50, 50, 50, 0.92)); }
+#inputFab.dragging { cursor: grabbing; opacity: 0.7; }
+#inputFab[hidden] { display: none; }
+
+/* panel: fab の近傍に fixed で開く。JS が top/left をセット。
+   最大 min(90vw, 32rem) 幅、モバイルで縦画面時も収まる。 */
+.input-panel {
+  position: fixed;
+  z-index: 1001;
+  background: rgba(24, 24, 24, 0.98);
+  color: #e0e0e0;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6);
+  padding: 0.6rem;
+  width: min(90vw, 32rem);
+  max-height: min(70vh, 32rem);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.input-panel[hidden] { display: none; }
+.panel-tabs-row {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  /* タブ行を panel drag ハンドルとして兼用し、表示専用ヘッダを持たない。 */
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.input-panel.dragging .panel-tabs-row { cursor: grabbing; }
+.input-panel-close {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: #e0e0e0;
+  border-radius: 4px;
+  width: 2rem;
+  height: 2rem;
+  font-size: 1.2rem;
+  line-height: 1;
+  padding: 0;
+}
+.input-panel-close:hover { background: rgba(255, 255, 255, 0.08); }
+.input-panel .input-panel-buttons {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.input-panel .input-panel-buttons button {
+  color: #e0e0e0;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  padding: 0.4rem 0.8rem;
+  min-height: 2.4rem;
+}
+.input-panel .input-panel-buttons button.send-primary {
+  background: #1e5fb3;
+  border-color: #2a7dd7;
+  font-weight: bold;
+}
+.input-panel .input-panel-buttons button.send-primary:hover { background: #2a7dd7; }
+.input-panel .input-panel-buttons button:hover { background: rgba(255, 255, 255, 0.09); }
+.input-panel .input-panel-buttons kbd {
+  font-family: inherit;
+  font-size: 0.8rem;
+  opacity: 0.75;
+}
+.input-panel .input-panel-buttons .opt {
+  color: #ccc;
+  font-size: 0.85rem;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.input-panel #keypad { padding-top: 0.3rem; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.input-panel #keypad[hidden] { display: none; }
+.input-panel #keypad button {
+  color: #e0e0e0;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  padding: 0.35rem 0.6rem;
+  min-height: 2.4rem;
+  min-width: 2.6rem;
+}
+.input-panel #sendStatus {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #999;
+  min-height: 1em;
+}
+.panel-tabs {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 0.25rem;
+}
+.panel-tab-close {
+  flex: 0 0 auto;
+  margin: 0 0 0.2rem 0.35rem;
+}
+.panel-tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 0.35rem 0.8rem;
+  color: #aaa;
+}
+.panel-tab.active {
+  border-bottom-color: #6db4ff;
+  color: #fff;
+}
+.panel-tab-content {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  min-height: 0;
+}
+.panel-tab-content[hidden] { display: none; }
+.info-panel {
+  overflow-y: auto;
+  padding-right: 0.15rem;
+}
+.info-panel section + section {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding-top: 0.45rem;
+}
+.info-panel h2 {
+  margin: 0 0 0.35rem;
+  font-size: 0.82rem;
+  color: #aaa;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.info-list {
+  margin: 0;
+  display: grid;
+  gap: 0.25rem;
+}
+.info-list > div,
+.info-setting-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 0.8fr) minmax(0, 1.2fr) auto;
+  gap: 0.5rem;
+  align-items: baseline;
+}
+.info-list dt,
+.info-setting-name {
+  color: #aaa;
+  font-size: 0.78rem;
+}
+.info-list dd,
+.info-setting-value {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: "HackGen Console NF", Menlo, "DejaVu Sans Mono", Consolas, monospace;
+  font-size: 0.8rem;
+}
+.info-setting-control {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 4px;
+  padding: 0.2rem 0.35rem;
+  background: rgba(255, 255, 255, 0.04);
+  color: #e0e0e0;
+  font-family: "HackGen Console NF", Menlo, "DejaVu Sans Mono", Consolas, monospace;
+  font-size: 0.78rem;
+}
+.info-setting-control:focus {
+  outline: 1px solid #6db4ff;
+  border-color: #6db4ff;
+}
+.info-setting-control:disabled { opacity: 0.55; }
+.info-settings {
+  display: grid;
+  gap: 0.3rem;
+}
+.source-badge {
+  display: inline-block;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  padding: 0.05rem 0.4rem;
+  font-size: 0.68rem;
+  white-space: nowrap;
+}
+.source-url { color: #8bc5ff; border-color: rgba(109, 180, 255, 0.55); }
+.source-default { color: #bbb; }
+.source-runtime { color: #d6a8ff; border-color: rgba(198, 128, 255, 0.5); }
+.info-source-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.info-note {
+  margin: 0.35rem 0;
+  color: #999;
+  font-size: 0.72rem;
+}
+.info-action {
+  margin-top: 0.4rem;
+}
+.info-action button {
+  width: 100%;
+}
+.info-action .info-note {
+  min-height: 1em;
+  overflow-wrap: anywhere;
+}
+
+/* xterm.js は touch 端末の native selection を提供しないため、buffer snapshot を
+   独立 DOM として terminal 上へ重ねる。xterm の user-select:none を継承せず、
+   OS 標準の選択ハンドルとコピー操作を使えることがこの layer の責務。 */
+.text-selection-overlay {
+  position: absolute;
+  inset: 4px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  background: #111;
+  color: #e0e0e0;
+  overflow: auto;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+  touch-action: pan-x pan-y;
+}
+.text-selection-overlay[hidden] { display: none; }
+.text-selection-head {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 100%;
+  box-sizing: border-box;
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(24, 24, 24, 0.98);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.text-selection-title { font-weight: 600; }
+.text-selection-meta {
+  flex: 1 1 auto;
+  color: #aaa;
+  font-size: 0.75rem;
+}
+.text-selection-close {
+  flex: 0 0 auto;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  color: #e0e0e0;
+  border-color: rgba(255, 255, 255, 0.2);
+}
+.text-selection-content {
+  margin: 0;
+  padding: 0.5rem;
+  width: max-content;
+  min-width: 100%;
+  box-sizing: border-box;
+  white-space: pre;
+  tab-size: 8;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Popup を許可しない iframe でも URL を失わないための link fallback。
+   terminal の上に固定し、失敗した時だけ表示する。 */
+.link-fallback {
+  position: fixed;
+  left: 50%;
+  bottom: 1rem;
+  z-index: 1100;
+  box-sizing: border-box;
+  width: min(calc(100vw - 2rem), 34rem);
+  transform: translateX(-50%);
+  padding: 0.7rem;
+  border: 1px solid rgba(255, 193, 7, 0.55);
+  border-radius: 7px;
+  background: rgba(28, 26, 20, 0.98);
+  color: #e8e2d2;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.65);
+}
+.link-fallback[hidden] { display: none; }
+.link-fallback-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.link-fallback-head strong { color: #ffd166; }
+.link-fallback-head button {
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border-color: rgba(255, 255, 255, 0.18);
+  background: transparent;
+  color: #e8e2d2;
+  font-size: 1.2rem;
+}
+.link-fallback > p {
+  margin: 0.35rem 0 0.55rem;
+  color: #c6beae;
+  font-size: 0.82rem;
+}
+.link-fallback-actions {
+  display: flex;
+  gap: 0.45rem;
+}
+.link-fallback-actions input {
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.28);
+  color: #f1ede4;
+  font-family: "HackGen Console NF", Menlo, "DejaVu Sans Mono", Consolas, monospace;
+  font-size: 0.78rem;
+}
+.link-fallback-actions button {
+  flex: 0 0 auto;
+  border-color: #2a7dd7;
+  background: #1e5fb3;
+  color: #fff;
+}
+.link-fallback-actions button:hover { background: #2a7dd7; }
+.link-fallback button:focus-visible,
+.link-fallback input:focus-visible {
+  outline: 2px solid #6db4ff;
+  outline-offset: 2px;
+}
+.link-fallback .link-fallback-status {
+  min-height: 1em;
+  margin-bottom: 0;
+  color: #9dcaff;
+}
+@media (max-width: 32rem) {
+  .link-fallback-actions { flex-direction: column; }
+  .link-fallback-actions button { width: 100%; }
+}
+
+/* 認証 overlay (DR-0036 決定 1)。
+ *
+ * ページの上に重ねるだけで、下のページは残す — iframe 内で redirect すると親の
+ * Terminal タブがログインページに化けて何が起きたか読めなくなるため、ここは
+ * 「別ページ」ではなく「重ね」である。 */
+.auth-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(0, 0, 0, 0.45);
+}
+.auth-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: min(28rem, 100%);
+  padding: 1.1rem 1.2rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+}
+.auth-panel h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.auth-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.auth-error {
+  margin: 0;
+  color: #c92a2a;
+  font-size: 0.9rem;
+}
+.auth-code,
+.auth-label {
+  padding: 0.45rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 1rem;
+}
+/* 6 桁を 1 文字ずつ読めるように字間を開ける (= 読み上げと打ち直しのため)。 */
+.auth-code {
+  letter-spacing: 0.4em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.auth-primary {
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 0.95rem;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+.auth-primary:disabled {
+  border-color: var(--border);
+  color: var(--muted);
+  cursor: default;
+}
+.auth-secondary {
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-align: center;
+}

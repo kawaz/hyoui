@@ -1,0 +1,35 @@
+[package]
+name = "hyoui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description.workspace = true
+include = ["src/**", "build.rs", "Cargo.toml"]
+
+[lib]
+name = "hyoui"
+path = "src/lib.rs"
+
+[dependencies]
+nix = { workspace = true }
+libc = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ciborium = { workspace = true }
+serde_bytes = { workspace = true }
+regex = { workspace = true }
+vt100 = { workspace = true }
+crossbeam-channel = { workspace = true }
+uuid = { workspace = true }
+hex = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

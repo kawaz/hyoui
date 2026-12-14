@@ -1,0 +1,66 @@
+[package]
+name = "hyoui-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "HTTP gateway for hyoui sessions (DR-0027 Phase 1/2)"
+
+[lib]
+name = "hyoui_web"
+path = "src/lib.rs"
+
+[dependencies]
+# core (blocking `ClientConnection`, config, discovery, input_bytes, cli spec parser)。
+# tokio 系依存は本 crate に閉じ、`crates/hyoui` の Cargo.toml は変更しない (DR-0027 §2)。
+hyoui = { path = "../hyoui", version = "0.16" }
+
+# HTTP server: axum + tokio + tower。JSON body / query.
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "fs", "time"] }
+include_dir = "0.7"
+tower = { version = "0.5", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# WS bridge: split() で Stream/Sink を Task 分離するために SinkExt / StreamExt が必要 (DR-0027 Phase 3)。
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+# 越境 wake pipe と poll 系。core crate と同一 workspace dep を再利用。
+nix = { workspace = true }
+# 認証 state の digest / cookie 名 / 登録 jwt の HMAC (DR-0036 決定 2 / 決定 5)。
+# pure Rust で、cross target の check を壊さない。
+sha2 = "0.10"
+hmac = "0.12"
+# access / refresh token と challenge id の乱数、cookie 名の base64url (決定 5)。
+rand = "0.9"
+base64 = "0.22"
+# auth.json / pending.json の tmp + rename (DR-0036 決定 4)。
+tempfile = { workspace = true }
+# WebAuthn の検証手順 (L2 §7.1 / §7.2) と COSE / CBOR の解釈 (DR-0036 決定 8)。
+#
+# **exact pin。** 0.5 系は openssl-sys に依存し
+# `cargo clippy --target x86_64-unknown-linux-gnu` が落ちる (実測)。0.6 系は
+# crypto-glue (pure Rust / p256) に移っており 3 系統すべて通る。
+#
+# 高レベルの `webauthn-rs` ではなく core を直に使うのは、`residentKey: "required"`
+# (決定 2) が core の builder でしか表せないため — 高レベル API は
+# `residentKey: "discouraged"` を hardcode する。
+webauthn-rs-core = "=0.6.1-dev"
+url = "2.5.8"
+
+[dev-dependencies]
+# integration test (tests/auth_routes.rs) は lib の [dependencies] を継承しないので、
+# router を組むための core と隔離 state dir 用の tempfile をここにも並べる。
+hyoui = { path = "../hyoui", version = "0.16" }
+tempfile = { workspace = true }
+# Router 単体の smoke test 用 (実 daemon を巻き込む e2e は hyoui-cli/tests/web_e2e_api.rs
+# 側で `CARGO_BIN_EXE_hyoui` 経由で subprocess として daemon を起動する)。
+tower = { version = "0.5", default-features = false, features = ["util"] }
+# `test-util` は WS の認証期限を時計を止めて進める test 用 (auth/ws.rs)。
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "test-util"] }
+serde_json = { workspace = true }
+futures-util = { version = "0.3", default-features = false }
+# gate 4 の仮想 authenticator。`crypto` は softtoken を `AuthenticatorBackend`
+# (= client_data を自分で組む口) として使うために要る。
+webauthn-authenticator-rs = { version = "=0.6.1-dev", features = ["softtoken", "crypto"] }

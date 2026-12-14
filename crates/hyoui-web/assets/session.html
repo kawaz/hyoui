@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="hyoui">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#111111">
+<link rel="manifest" href="../assets/manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="../assets/icon.svg">
+<link rel="apple-touch-icon" href="../assets/icon.svg">
+<title>hyoui — session</title>
+<link rel="stylesheet" href="../assets/vendor/xterm.css">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body class="session-page">
+<header>
+  <h1><a href="../">← sessions</a> / <span id="sid"></span></h1>
+  <p class="meta">
+    <!-- 固定幅要素を先 (端) に配置してレイアウトシフトを防ぐ (task 3):
+         status の text は末尾に置き、幅変動が後続要素を押さないようにする。
+         reload ボタンは PWA (standalone) でアドレスバー無し時の全ページリロード用 (task 4)。 -->
+    <button id="reload" class="reload-btn" type="button" title="reload page (PWA 用)" aria-label="reload page">↻</button>
+    <button id="refresh" type="button">refresh</button>
+    <label><input type="checkbox" id="auto" checked> auto refresh</label>
+    <label title="viewport 変化に追従して daemon 側 PTY の cols/rows も resize する (実 TUI が再レイアウトされる)"><input type="checkbox" id="autoResize"> auto-resize (PTY)</label>
+    <span class="sep">·</span>
+    <span id="size" class="meta">80x24</span>
+    <span class="sep">·</span>
+    <span id="status" class="status-text">loading…</span>
+  </p>
+</header>
+<main>
+  <div id="stoppedBanner" class="stopped-banner" hidden>
+    <span>child is stopped (SIGSTOP). resume で SIGCONT を送信します。</span>
+    <button type="button" id="resumeBtn">▶ resume</button>
+  </div>
+  <div id="term"></div>
+  <aside id="linkFallback" class="link-fallback" hidden role="alertdialog" aria-modal="false"
+         aria-labelledby="linkFallbackTitle" aria-describedby="linkFallbackDescription">
+    <div class="link-fallback-head">
+      <strong id="linkFallbackTitle">リンクを開けませんでした</strong>
+      <button id="linkFallbackClose" type="button" aria-label="close">×</button>
+    </div>
+    <p id="linkFallbackDescription">ブラウザまたは埋め込み元が新しいタブをブロックしました。</p>
+    <div class="link-fallback-actions">
+      <input id="linkFallbackUrl" type="text" readonly aria-label="Blocked link URL">
+      <button id="linkFallbackCopy" type="button">URL をコピー</button>
+    </div>
+    <p id="linkFallbackStatus" class="link-fallback-status" aria-live="polite"></p>
+  </aside>
+  <!--
+    DR-0027 Phase3 続: 常設 input 欄は廃止し、フローティング呼び出しボタン (#inputFab)
+    + 展開パネル (#inputPanel) に置き換え (kawaz 要望 2026-07-23)。WS attach でキーは
+    xterm に直接打てるので、input パネルは iPad ソフトキーボード / 特殊キー用の
+    補助手段の位置づけ。
+    - #inputFab: fixed 位置、drag & drop で移動可、位置は localStorage
+    - #inputPanel: textarea (マルチライン)、Cmd/Ctrl+Enter 送信、Enter は改行
+    - キーパッドは折り畳み式
+  -->
+  <button id="inputFab" type="button"
+          title="Input パネルを開く (ドラッグで移動)"
+          aria-label="Open input panel">⌨&#xFE0F;</button>
+  <div id="inputPanel" class="input-panel" hidden role="dialog" aria-label="Terminal panel">
+    <div class="panel-tabs-row">
+      <div class="panel-tabs" role="tablist" aria-label="Terminal panel tabs">
+        <button type="button" id="inputTab" class="panel-tab active" role="tab"
+                aria-selected="true" aria-controls="inputTabPanel">入力</button>
+        <button type="button" id="infoTab" class="panel-tab" role="tab"
+                aria-selected="false" aria-controls="infoTabPanel">情報</button>
+      </div>
+      <button type="button" id="inputPanelClose" class="input-panel-close panel-tab-close"
+              aria-label="close">×</button>
+    </div>
+    <div id="inputTabPanel" class="panel-tab-content" role="tabpanel" aria-labelledby="inputTab">
+      <textarea id="inputText" spellcheck="false" autocomplete="off" autocapitalize="off"
+                rows="4" placeholder="Cmd/Ctrl+Enter で送信 / Enter は改行"></textarea>
+      <div class="input-panel-buttons">
+        <button type="button" id="sendBtn" class="send-primary">Send  <kbd>⌘↩</kbd></button>
+        <label class="opt" title="各行末に Enter (0x0d) を挟む。off だと生 bytes だけ送る"><input type="checkbox" id="sendEnterAfter" checked> Enter/行</label>
+        <button type="button" id="keypadToggle" aria-expanded="false" aria-controls="keypad">Keys ▾</button>
+        <button type="button" id="sendKey" title="任意 key 名 (例: Escape, Tab, Ctrl-C, C-a)">Key…</button>
+      </div>
+      <div id="keypad" class="keypad" aria-label="special key pad" hidden>
+        <button type="button" data-spec="key:Up" title="Up (↑)">↑</button>
+        <button type="button" data-spec="key:Down" title="Down (↓)">↓</button>
+        <button type="button" data-spec="key:Left" title="Left (←)">←</button>
+        <button type="button" data-spec="key:Right" title="Right (→)">→</button>
+        <button type="button" data-spec="key:Tab" title="Tab">Tab</button>
+        <button type="button" data-spec="hex:1b5b5a" title="Shift+Tab (CSI Z / BackTab)">⇧Tab</button>
+        <button type="button" data-spec="key:Escape" title="Escape">Esc</button>
+        <button type="button" data-spec="key:Enter" title="Enter">Enter</button>
+        <button type="button" data-spec="key:Ctrl-C" title="Ctrl+C">^C</button>
+      </div>
+      <p id="sendStatus" class="meta"></p>
+    </div>
+    <div id="infoTabPanel" class="panel-tab-content info-panel" role="tabpanel"
+         aria-labelledby="infoTab" hidden>
+      <section>
+        <h2>テキスト</h2>
+        <div class="info-action">
+          <button type="button" id="textSelectionBtn">テキスト選択</button>
+          <p class="info-note">現在の scrollback と画面を静止テキストで開きます。</p>
+        </div>
+      </section>
+      <section>
+        <h2>Attach</h2>
+        <dl class="info-list">
+          <div><dt>mode</dt><dd id="infoAttachMode">接続待ち</dd></div>
+          <div><dt>leader</dt><dd id="infoAttachLeader">接続待ち</dd></div>
+        </dl>
+        <div id="infoLeaderAction" class="info-action" hidden>
+          <button type="button" id="requestLeaderBtn">leader になる</button>
+          <p id="requestLeaderStatus" class="info-note" aria-live="polite"></p>
+        </div>
+      </section>
+      <section>
+        <h2>表示設定</h2>
+        <div id="infoDisplaySettings" class="info-settings"></div>
+        <p id="displaySettingStatus" class="info-note" aria-live="polite">値を変更すると即時反映します。変更値は外側の reload でリセットされます。</p>
+        <div class="info-source-legend" aria-label="設定値の出自">
+          <span class="source-badge source-url">URL 指定</span>
+          <span class="source-badge source-default">default</span>
+          <span class="source-badge source-runtime">embed 中に変更</span>
+        </div>
+      </section>
+      <section>
+        <h2>Session</h2>
+        <dl class="info-list">
+          <div><dt>hyoui_session_id</dt><dd id="infoSessionId"></dd></div>
+          <div><dt>child pid</dt><dd id="infoChildPid">取得中</dd></div>
+          <div><dt>child-state</dt><dd id="infoChildState">取得中</dd></div>
+          <div><dt>attach clients</dt><dd id="infoAttachClients">取得中</dd></div>
+        </dl>
+      </section>
+    </div>
+  </div>
+  <details id="debugPanel">
+    <summary>debug log (<span id="debugCount">0</span>)</summary>
+    <pre id="debugLog"></pre>
+  </details>
+</main>
+<script>
+// devtools の無い環境 (iPad Safari 等) 向けのページ内デバッグ収集。
+// uncaught error / unhandled rejection / console.error / xterm 初期化前の失敗を全部拾う。
+(function () {
+  const MAX = 200;
+  const lines = [];
+  function push(kind, msg) {
+    const t = new Date().toISOString().slice(11, 23);
+    lines.push(`${t} [${kind}] ${msg}`);
+    if (lines.length > MAX) lines.shift();
+    const pre = document.getElementById('debugLog');
+    const cnt = document.getElementById('debugCount');
+    if (pre) pre.textContent = lines.join('\n');
+    if (cnt) cnt.textContent = String(lines.length);
+  }
+  window.__hyouiDebug = push;
+  window.addEventListener('error', (e) => {
+    push('error', `${e.message} @ ${e.filename}:${e.lineno}:${e.colno}`);
+  }, true);
+  window.addEventListener('unhandledrejection', (e) => {
+    push('rejection', String(e.reason && (e.reason.stack || e.reason.message || e.reason)));
+  });
+  const origErr = console.error.bind(console);
+  console.error = (...a) => { push('console', a.map(String).join(' ')); origErr(...a); };
+  const origWarn = console.warn.bind(console);
+  console.warn = (...a) => { push('warn', a.map(String).join(' ')); origWarn(...a); };
+  window.addEventListener('DOMContentLoaded', () => {
+    push('info', `ua=${navigator.userAgent}`);
+    push('info', `viewport=${window.innerWidth}x${window.innerHeight} dpr=${devicePixelRatio}`);
+    push('info', `xterm loaded=${typeof window.Terminal !== 'undefined'}`);
+  });
+})();
+</script>
+<script src="../assets/vendor/xterm.js"></script>
+<script src="../assets/vendor/addon-unicode11.js"></script>
+<script src="../assets/vendor/addon-fit.js"></script>
+<script src="../assets/vendor/addon-web-links.js"></script>
+<script src="../assets/contract.js"></script>
+<script src="../assets/auth-share.js"></script>
+<script src="../assets/auth.js"></script>
+<script src="../assets/unicode-ambiguous.js"></script>
+<script src="../assets/session.js"></script>
+</body>
+</html>

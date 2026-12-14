@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # release.yml が CI 一式を release gate として再利用するための呼び出し口
+  workflow_call:
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }} / ${{ matrix.rust }})
+    runs-on: ${{ matrix.os }}
+    # test hang 時に既定 6h まで runner を空焼きしない上限。通常 run は ~5-8 分
+    # (rust-cache 有効時)。hang しても suite は fail として顕在化する。
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        rust: [stable]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.os }}-${{ matrix.rust }}
+      - uses: extractions/setup-just@v3
+      # `just test` が使う。テスト 1 本のハングを slow-timeout で打ち切り、
+      # job 全体の cancelled でなくそのテストの失敗として出す。
+      - uses: taiki-e/install-action@nextest
+      # `just test` の deps に `test-js` が居るので node が要る。**runner 既定の
+      # node に依存させない** — 版によって `node --test` の引数の受け付けが違う。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # just ci = lint (fmt + clippy + unsafe 封じ込め gate) + test + build。
+      # ローカルと同一エントリで検査範囲を一致させる。
+      - run: just ci
+      # 1 core 縛りの daemon session テスト (Linux のみ)。GitHub runner は多 core で
+      # 速く、子 exit 周りの race (serve_loop の SIGCHLD 経路が drain 窓を飛ばす等、
+      # docs/findings/2026-10-03-linux-container-test-divergence.md) が表に出ない。
+      # 1 core だと master POLLHUP と SIGCHLD が同じ poll 周回で ready になり、
+      # test helper の attach redraw 捨ても起動速度の差で露出する。
+      # 別 job でなく Test job の step にする理由: `just ci` で build 済の test
+      # binary と rust-cache をそのまま使えるので増分が実行時間 (~15 秒) だけで済む。
+      # taskset は macOS に無いので Linux だけ。
+      - name: daemon session tests pinned to 1 core (Linux)
+        if: runner.os == 'Linux'
+        run: taskset -c 0 cargo nextest run --locked -p hyoui --lib -E 'test(/daemon::session/)' --no-fail-fast
+
+  ignored-tests:
+    name: Ignored tests (${{ matrix.os }} / PTY+daemon)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.os }}-stable
+      - name: Run ignored integration tests (PTY/daemon)
+        # step timeout にする理由: job timeout 超過は「cancelled」になり
+        # continue-on-error で吸収されず workflow 全体が cancelled 表示になる。
+        # step timeout なら step failure → job failure → continue-on-error で workflow は緑。
+        timeout-minutes: 13
+        run: cargo test --workspace -- --ignored
+
+  msrv:
+    name: MSRV check (rust-version = 1.88)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.88"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ubuntu-latest-1.88
+      - name: cargo check on MSRV
+        run: cargo check --workspace
+
+  js:
+    name: assets の JS test (DR-0036 W2-5 の 7 性質)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # node は test runner としてだけ使う。assets は bundler を持たない素の JS
+      # なので (DR-0027 §4)、依存の install も build も無い。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # ディレクトリ引数は node の版で受け付けが違うのでファイル glob を渡す
+      # (`just test-js` と同じ形)。
+      - name: node --test (crates/hyoui-web/tests/js)
+        run: node --test crates/hyoui-web/tests/js/*.test.js
+
+  audit:
+    name: cargo-audit (RUSTSEC advisories)
+    runs-on: ubuntu-latest
+    # rustsec/audit-check@v2 は check-run を作成するため checks:write が必要
+    # (= 既定の read-only token では `Resource not accessible by integration` で失敗)
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v5
+      # ignore する advisory は `.cargo/audit.toml` に書く (= local の
+      # `cargo audit` と同じ 1 箇所)。この action は repo root で `cargo audit` を
+      # 呼ぶだけで config を無効化しないので、ここに `ignore` 入力を足す必要は無い
+      # (足すと一覧が 2 つになり、片方だけ直す事故が起きる)。
+      - uses: rustsec/audit-check@v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  deny:
+    name: cargo-deny (licenses / bans / sources / advisories)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          arguments: --all-features

@@ -1,0 +1,7 @@
+---
+source: crates/hyoui-cli/tests/matrix_attach_restore.rs
+expression: normalized
+---
+[?1049l[?25h[m[H[Jmarker A
+marker B
+>[?1l[?2004l
